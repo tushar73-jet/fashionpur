@@ -5,6 +5,14 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 
 export type Msg91WidgetConfig = { widgetId: string; tokenAuth: string };
 
+function providerRejectionReason(message: unknown): string {
+  if (typeof message !== "string") return "provider_rejected";
+  if (/access token already verified/i.test(message)) return "access_token_already_verified";
+  if (/invalid access token/i.test(message)) return "invalid_access_token";
+  if (/access token field is required/i.test(message)) return "missing_access_token";
+  return "provider_rejected";
+}
+
 /**
  * The Widget token is intentionally used by MSG91's browser SDK. It is not an
  * account auth key and must not be used to validate a shopper on this server.
@@ -44,6 +52,7 @@ export async function verifyMsg91WidgetAccessToken(
       status: response.status,
       type: body.type ?? null,
       code: body.code ?? null,
+      reason: providerRejectionReason(body.message),
     });
     const providerMessage = typeof body.message === "string" && body.message.length <= 160
       ? body.message

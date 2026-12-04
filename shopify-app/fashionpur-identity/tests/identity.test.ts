@@ -170,6 +170,32 @@ test("MSG91 Widget access-token verification accepts only a provider-verified in
   assert.deepEqual(requested.body, { "access-token": "verified-widget-token" });
 });
 
+test("MSG91 Widget logs a safe reason when the provider rejects an already-used access token", async () => {
+  const warning = console.warn;
+  const entries: unknown[][] = [];
+  console.warn = (...args: unknown[]) => { entries.push(args); };
+  try {
+    await assert.rejects(
+      () => verifyMsg91WidgetAccessToken("verified-widget-token", {
+        OTP_PROVIDER: "msg91-widget",
+        MSG91_WIDGET_ID: "widget-id",
+        MSG91_WIDGET_TOKEN: "widget-token",
+        MSG91_AUTH_KEY: "server-auth-key",
+      }, async () => new Response(JSON.stringify({ type: "error", code: "418", message: "Access Token Already Verified" }), { status: 200 }), "otp-attempt"),
+      /Access Token Already Verified/,
+    );
+    assert.deepEqual(entries, [["MSG91 Widget access-token validation failed", {
+      correlationId: "otp-attempt",
+      status: 200,
+      type: "error",
+      code: "418",
+      reason: "access_token_already_verified",
+    }]]);
+  } finally {
+    console.warn = warning;
+  }
+});
+
 test("MSG91 Widget verification uses its access-token instead of the success message", () => {
   const accessToken = extractMsg91WidgetAccessToken({
     type: "success",
