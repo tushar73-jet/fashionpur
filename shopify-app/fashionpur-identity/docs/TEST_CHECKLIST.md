@@ -1,12 +1,37 @@
-# Phase 0–1 test checklist
+# FashionPur Identity staging acceptance checklist
 
-- [ ] Typecheck and lint pass.
-- [ ] Tests cover OTP expiry, rate limit, verification, session, consent, logout.
-- [ ] Mock OTP works only locally; production rejects it.
-- [ ] Invalid/expired verification cannot create a profile session.
-- [ ] Logout invalidates its session.
-- [ ] Consent defaults to unchecked and records evidence after opt-in.
-- [ ] No storefront cookie is attempted through App Proxy.
-- [ ] The extension links to the configured dedicated account origin.
-- [ ] Existing Razorpay checkout remains unchanged; manual non-payment check is
-  recorded before later checkout-adjacent work.
+## Before enabling the draft theme
+
+- [ ] Deploy the Identity app only to the dedicated HTTPS staging account origin.
+- [ ] Configure `OTP_PROVIDER=msg91-widget`, Widget ID, Widget browser token, and the server-only MSG91 auth key in Render.
+- [ ] Set the MSG91 Widget to a **4-digit** OTP and configure its approved Fashionpur sender/template. The Widget and Theme App Embed OTP lengths must match.
+- [ ] Complete the required MSG91/DLT/KYC approval and verify the received message names Fashionpur rather than an unrelated brand.
+- [ ] Apply Prisma migrations to the staging database and set both `DATABASE_URL` and `DIRECT_URL`.
+- [ ] Verify the staging account-domain DNS record and allowed storefront origin.
+
+## Staging customer flow
+
+- [ ] On desktop and mobile, the popup opens on the unpublished `Magic Checkout - Copy of NEW COLOR DESIGN` theme only.
+- [ ] The number step shows a clear Fashionpur sign-in action, country/dialing-code input, an optional unchecked WhatsApp checkbox, policy copy, and a dismiss option.
+- [ ] The code step masks the mobile number, accepts exactly four digits, offers Change, and displays a resend cooldown.
+- [ ] Change clears the prior OTP request and permits a different number.
+- [ ] Resend issues a fresh OTP only after the cooldown.
+- [ ] Wrong and expired codes show a customer-safe recovery message.
+- [ ] A successful MSG91 verification creates a Fashionpur Identity session, returns to the original page, and exposes no reusable token in the URL or storefront JavaScript.
+- [ ] A successful provider verification followed by a failed handoff gives a recoverable sign-in message and creates no partial session.
+- [ ] Logout invalidates the Identity session.
+
+## Data, cart, and compatibility
+
+- [ ] A consented login records opt-in evidence; an unchecked login records no WhatsApp marketing consent.
+- [ ] Session persistence survives a server restart and database persistence is verified against staging Supabase.
+- [ ] The cart stays present across login and is associated only with the verified Identity customer.
+- [ ] Confirm whether the Identity session also signs into Shopify native customer accounts. Record the result; do not claim compatibility without this test.
+- [ ] Run a normal product/cart/checkout path with Razorpay Magic Checkout and record no regression.
+
+## Local quality checks
+
+- [ ] `npm test` passes.
+- [ ] `npm run lint` passes.
+- [ ] `npm run typecheck` passes.
+- [ ] `npm run build` passes.
