@@ -2,7 +2,7 @@
 
 client_id = "8b8e65384da15fca171a51660a5b0084"
 name = "fashionpur-identity"
-application_url = "https://fashionpur.onrender.com"
+application_url = "https://account-staging.fashionpur.com"
 embedded = true
 
 [build]
@@ -34,7 +34,7 @@ api_version = "2026-10"
 scopes = "read_customers,write_customers,read_orders,write_app_proxy"
 
 [auth]
-redirect_urls = [ "https://fashionpur.onrender.com/auth/callback" ]
+redirect_urls = [ "https://account-staging.fashionpur.com/auth/callback" ]
 
 [app_proxy]
 url = "/proxy"

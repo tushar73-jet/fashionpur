@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import prisma from "../db.server";
 import type { CustomerIdentity, IdentityGateway } from "./identity.server";
 import { normalizePhone } from "./identity.server";
@@ -42,7 +43,7 @@ export class PrismaIdentityService implements IdentityGateway {
   async completeVerifiedPhone(phoneInput: string, consent: boolean, locale?: string | null) {
     const phone = normalizePhone(phoneInput.trim().startsWith("+") ? phoneInput : `+${phoneInput}`);
     if (!phone) throw new Error("The verified mobile number is invalid.");
-    const customer = await prisma.$transaction(async (tx) => {
+    const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const preferredLocale = locale?.trim().slice(0, 35) || null;
       const result = await tx.identityCustomer.upsert({ where: { phone: phone.e164 }, create: { id: crypto.randomUUID(), phone: phone.e164, countryCode: phone.countryCode, dialingCode: phone.dialingCode, locale: preferredLocale, verifiedAt: new Date() }, update: { verifiedAt: new Date(), countryCode: phone.countryCode, dialingCode: phone.dialingCode, ...(preferredLocale ? { locale: preferredLocale } : {}) } });
       if (consent) await tx.marketingConsent.create({ data: { id: crypto.randomUUID(), customerId: result.id, channel: "whatsapp", status: "opted_in", source: "otp-login", policyVersion: "2026-11-19" } });
@@ -94,7 +95,7 @@ export class PrismaIdentityService implements IdentityGateway {
   }
 
   async updateMarketingConsent(identityId: string, optedIn: boolean) {
-    const customer = await prisma.$transaction(async (tx) => {
+    const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       if (optedIn) await tx.marketingConsent.create({ data: { id: crypto.randomUUID(), customerId: identityId, channel: "whatsapp", status: "opted_in", source: "profile", policyVersion: "2026-11-19" } });
       else await tx.marketingConsent.updateMany({ where: { customerId: identityId, channel: "whatsapp", status: "opted_in", withdrawnAt: null }, data: { status: "withdrawn", withdrawnAt: new Date() } });
       return tx.identityCustomer.findUniqueOrThrow({ where: { id: identityId }, include: { consents: { orderBy: { capturedAt: "desc" } } } });

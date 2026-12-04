@@ -16,6 +16,7 @@
 .fashionpur-otp__consent { display:flex; gap:9px; align-items:flex-start; margin:4px 0 14px; font-size:14px; line-height:1.35; }
 .fashionpur-otp__consent span, .fashionpur-otp__terms, .fashionpur-otp__secure { color:#756c72; font-size:12px; }
 .fashionpur-otp__terms { margin:0 0 18px; line-height:1.45; }
+.fashionpur-otp__terms a { color:inherit; font-weight:700; text-underline-offset:2px; }
 .fashionpur-otp__destination { margin:-16px 0 6px; font-weight:700; }
 .fashionpur-otp__change { margin:0 0 22px; padding:0; border:0; color:#86183f; background:transparent; font:inherit; font-weight:700; text-decoration:underline; cursor:pointer; }
 .fashionpur-otp__error { min-height:1.35em; margin:0 0 10px; color:#a7193e; font-size:14px; }

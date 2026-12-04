@@ -8,7 +8,7 @@ export async function loader({ request }: { request: Request }) {
   if (!isAllowedStorefrontOrigin(request)) return response(request, { error: "Storefront origin is not allowed." }, 403);
   try {
     return response(request, getMsg91WidgetConfig());
-  } catch (error) {
-    return response(request, { error: error instanceof Error ? error.message : "OTP is unavailable." }, 503);
+  } catch {
+    return response(request, { error: "OTP is temporarily unavailable. Please try again shortly." }, 503);
   }
 }

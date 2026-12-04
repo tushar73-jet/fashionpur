@@ -20,7 +20,7 @@ test("Supabase has Fashionpur Identity tables and persists a verified customer",
   const { MockOtpProvider } = await import("../app/services/otp.server");
   const expectedTables = ["Session", "IdentityCustomer", "IdentitySession", "OtpChallenge", "MarketingConsent", "CustomerAddress", "CustomerCart", "CustomerCartLine", "CustomerOrder"];
   const tables = await prisma.$queryRaw<Array<{ tablename: string }>>`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`;
-  for (const table of expectedTables) assert.ok(tables.some((row) => row.tablename === table), `${table} exists`);
+  for (const table of expectedTables) assert.ok(tables.some((row: { tablename: string }) => row.tablename === table), `${table} exists`);
 
   const service = new PrismaIdentityService(new MockOtpProvider("123456"));
   const phone = `+1416555${String(Date.now()).slice(-4)}`;

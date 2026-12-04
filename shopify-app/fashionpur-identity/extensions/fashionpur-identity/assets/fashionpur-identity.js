@@ -10,7 +10,8 @@
   const delay = Number(host.dataset.delay || 3000);
   const otpLength = Number(host.dataset.otpLength || popupState.DEFAULT_OTP_LENGTH);
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
-  let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, resendUntil = 0, resendTimer, storefrontAuthenticated = false, otpState = "idle";
+  let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, resendUntil = 0, resendTimer, storefrontAuthenticated = false, otpState = "idle", opener;
+  const cartClaimSecrets = new Map();
 
   const dismissalUntil = () => { try { return Number(localStorage.getItem(DISMISS) || 0); } catch { return 0; } };
   // Draft-theme testing must not require clearing mobile Safari/Chrome storage
@@ -18,13 +19,16 @@
   // unless explicitly present and is not used by normal shoppers.
   const canPrompt = () => !storefrontAuthenticated && (testPopup || Date.now() >= dismissalUntil());
   const secretFor = (token) => {
+    if (cartClaimSecrets.has(token)) return cartClaimSecrets.get(token);
     const key = `fashionpur_cart_claim_${token}`;
-    let value = localStorage.getItem(key);
+    let value;
+    try { value = localStorage.getItem(key); } catch { /* Keep a page-local key when browser storage is blocked. */ }
     if (!value) {
       const bytes = crypto.getRandomValues(new Uint8Array(32));
       value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      localStorage.setItem(key, value);
+      try { localStorage.setItem(key, value); } catch { /* The page-local key remains valid for this sign-in. */ }
     }
+    cartClaimSecrets.set(token, value);
     return value;
   };
   const capture = async () => {
@@ -71,7 +75,12 @@
   const suggested = countryOption(host.dataset.country) || countryOption("IN");
   countryInput.value = suggested.value;
 
-  const dialingCode = () => `+${countryOption(countryInput.value)?.value.match(/\+(\d+)/)?.[1] || "91"}`;
+  const dialingCode = () => {
+    const selected = countryOption(countryInput.value)?.value.match(/\+(\d+)/)?.[1];
+    if (!phone?.startsWith("+")) return `+${selected || "91"}`;
+    const knownCodes = countries.map((option) => option.value.match(/\+(\d+)/)?.[1]).filter(Boolean).sort((left, right) => right.length - left.length);
+    return `+${knownCodes.find((code) => phone.startsWith(`+${code}`)) || selected || "91"}`;
+  };
   const setStep = (step) => {
     numberStep.hidden = step !== "number";
     codeStep.hidden = step !== "code";
@@ -81,8 +90,10 @@
   const showError = (item) => { error.textContent = popupState.shopperError(item?.message || item); };
 
   const dismiss = () => {
+    clearInterval(resendTimer);
     modal.hidden = true;
     try { localStorage.setItem(DISMISS, String(Date.now() + 604800000)); } catch { /* Private browsing may block storage. */ }
+    opener?.focus?.();
   };
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   modal.querySelector(".fashionpur-otp__dismiss").addEventListener("click", dismiss);
@@ -100,8 +111,25 @@
     error.textContent = reset.error || "";
     setStep(reset.stage);
   };
-  const showPopup = () => { resetPopup(); modal.hidden = false; phoneInput.focus(); };
-  changeNumber.addEventListener("click", resetPopup);
+  const showPopup = (trigger = document.activeElement) => {
+    if (!modal.hidden) return;
+    opener = trigger instanceof HTMLElement ? trigger : null;
+    resetPopup();
+    modal.hidden = false;
+    phoneInput.focus();
+  };
+  changeNumber.addEventListener("click", () => { resetPopup(); phoneInput.focus(); });
+  codeInput.addEventListener("input", () => { codeInput.value = codeInput.value.replace(/\D/g, "").slice(0, otpLength); });
+  document.addEventListener("keydown", (event) => {
+    if (modal.hidden || !(event instanceof KeyboardEvent)) return;
+    if (event.key === "Escape") { event.preventDefault(); dismiss(); return; }
+    if (event.key !== "Tab") return;
+    const focusable = [...modal.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href]')].filter((item) => !item.hidden && !item.closest('[hidden]'));
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  });
 
   const json = async (response) => {
     const data = await response.json().catch(() => ({}));
@@ -208,6 +236,17 @@
   resend.hidden = true;
   resend.className = "fashionpur-otp__dismiss";
   codeInput.after(resend);
+  const policyLinks = host.querySelector(".fashionpur-identity__policies");
+  const terms = policyLinks?.querySelector("[data-identity-terms]");
+  const privacy = policyLinks?.querySelector("[data-identity-privacy]");
+  const termsCopy = modal.querySelector(".fashionpur-otp__terms");
+  if (termsCopy && (terms || privacy)) {
+    termsCopy.replaceChildren("By continuing, you agree to our ");
+    if (terms) termsCopy.append(terms.cloneNode(true)); else termsCopy.append("Terms");
+    termsCopy.append(" and ");
+    if (privacy) termsCopy.append(privacy.cloneNode(true)); else termsCopy.append("Privacy Policy");
+    termsCopy.append(".");
+  }
   const countdown = () => {
     clearInterval(resendTimer);
     resend.hidden = false;
@@ -302,11 +341,12 @@
 
   const openAccountOrLogin = () => capture().catch(() => null).finally(() => storefrontAuthenticated ? go() : showPopup());
   document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
     const target = event.target.closest(`[data-identity-login], [data-identity-account], ${ACCOUNT_CONTROL}`);
     if (!target) return;
     event.preventDefault();
     if (target.hasAttribute("data-identity-account") || target.matches(ACCOUNT_CONTROL)) openAccountOrLogin();
-    else { capture().catch(() => null); showPopup(); }
+    else { capture().catch(() => null); showPopup(target); }
   });
 
   const changed = () => { capture(); };

@@ -57,9 +57,17 @@ test("OTP routes return customer-safe errors without provider details", () => {
   assert.equal(shopperOtpError(new Error("database transaction failed")), "We couldn't complete your sign-in. Please try again.");
 });
 
-test("the staging app embed falls back to the deployed account origin", async () => {
+test("the staging app embed falls back to the dedicated account origin", async () => {
   const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");
-  assert.match(liquid, /data-account-url="\{\{ block\.settings\.account_url \| default: 'https:\/\/fashionpur\.onrender\.com' \| escape \}\}"/);
+  assert.match(liquid, /data-account-url="\{\{ block\.settings\.account_url \| default: 'https:\/\/account-staging\.fashionpur\.com' \| escape \}\}"/);
+  assert.match(liquid, /shop\.terms_of_service\.url/);
+  assert.match(liquid, /shop\.privacy_policy\.url/);
+});
+
+test("the Shopify app callback uses the dedicated account origin", async () => {
+  const config = await readFile(new URL("../shopify.app.toml", import.meta.url), "utf8");
+  assert.match(config, /application_url = "https:\/\/account-staging\.fashionpur\.com"/);
+  assert.match(config, /redirect_urls = \[ "https:\/\/account-staging\.fashionpur\.com\/auth\/callback" \]/);
 });
 
 test("the storefront extension owns Dawn desktop and mobile account links", async () => {
@@ -72,6 +80,10 @@ test("the storefront extension owns Dawn desktop and mobile account links", asyn
   assert.match(script, /account\/api\/otp\/widget-verify/);
   assert.match(script, /success: \(\) => \{\}/);
   assert.match(script, /failure: \(item\) => \{ widgetInitializationError/);
+  assert.match(script, /event\.target instanceof Element/);
+  assert.match(script, /if \(!modal\.hidden\) return;/);
+  assert.match(script, /cartClaimSecrets/);
+  assert.match(script, /KeyboardEvent/);
 });
 
 test("OTP API routes answer browser CORS preflight requests", async () => {
@@ -79,6 +91,14 @@ test("OTP API routes answer browser CORS preflight requests", async () => {
     const route = await readFile(new URL(`../app/routes/${path}`, import.meta.url), "utf8");
     assert.match(route, /export async function loader/);
     assert.match(route, /request\.method === "OPTIONS"/);
+  }
+});
+
+test("legacy OTP API routes reject unapproved storefront origins and keep errors shopper-safe", async () => {
+  for (const path of ["account.api.otp.send.ts", "account.api.otp.verify.ts"]) {
+    const route = await readFile(new URL(`../app/routes/${path}`, import.meta.url), "utf8");
+    assert.match(route, /isAllowedStorefrontOrigin/);
+    assert.match(route, /shopperOtpError/);
   }
 });
 

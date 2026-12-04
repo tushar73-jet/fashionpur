@@ -6,7 +6,7 @@
 <script src="{{ 'fashionpur-identity-popup-state.js' | asset_url }}" defer="defer"></script>
 <script src="{{ 'fashionpur-identity.js' | asset_url }}" defer="defer"></script>
 <fashionpur-identity
-  data-account-url="{{ block.settings.account_url | default: 'https://fashionpur.onrender.com' | escape }}"
+  data-account-url="{{ block.settings.account_url | default: 'https://account-staging.fashionpur.com' | escape }}"
   data-cart-endpoint="/apps/fashionpur-identity/cart"
   data-return-to="{{ request.path | escape }}"
   data-delay="{{ block.settings.delay_seconds | times: 1000 }}"
@@ -14,6 +14,10 @@
   data-otp-length="{{ block.settings.otp_length }}"
   {{ block.shopify_attributes }}
 >
+  <span class="fashionpur-identity__policies" hidden>
+    {% if shop.terms_of_service.url != blank %}<a data-identity-terms href="{{ shop.terms_of_service.url }}">Terms</a>{% endif %}
+    {% if shop.privacy_policy.url != blank %}<a data-identity-privacy href="{{ shop.privacy_policy.url }}">Privacy Policy</a>{% endif %}
+  </span>
   <button type="button" class="fashionpur-identity__button" data-identity-login>
     {{ block.settings.button_label | escape }}
   </button>

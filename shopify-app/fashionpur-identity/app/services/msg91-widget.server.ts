@@ -25,11 +25,13 @@ export async function verifyMsg91WidgetAccessToken(
   correlationId?: string,
 ): Promise<string> {
   const config = getMsg91WidgetConfig(env);
+  const authkey = env.MSG91_AUTH_KEY;
+  if (!authkey) throw new Error("MSG91_AUTH_KEY is required to validate Widget verification.");
   if (!accessToken || accessToken.length > 8_192) throw new Error("The OTP verification result is invalid. Please request a new code.");
 
   const response = await request("https://api.msg91.com/api/v5/widget/verifyAccessToken", {
     method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json", authkey: env.MSG91_AUTH_KEY },
+    headers: { accept: "application/json", "content-type": "application/json", authkey },
     body: JSON.stringify({ "access-token": accessToken }),
   });
   const body = await response.json().catch(() => ({})) as { type?: string; message?: unknown; code?: string | number };
