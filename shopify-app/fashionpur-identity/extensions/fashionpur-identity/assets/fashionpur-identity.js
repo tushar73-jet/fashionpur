@@ -86,19 +86,22 @@
   };
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   modal.querySelector(".fashionpur-otp__dismiss").addEventListener("click", dismiss);
-  const showPopup = () => { modal.hidden = false; phoneInput.focus(); };
-  changeNumber.addEventListener("click", () => {
+  const resetPopup = () => {
     const reset = popupState.resetVerification();
     clearInterval(resendTimer);
     requestId = reset.requestId;
     phone = reset.phone;
     resendUntil = reset.resendUntil;
     otpState = "idle";
+    phoneInput.value = "";
     codeInput.value = "";
+    consent.checked = reset.consent;
     resend.hidden = true;
-    error.textContent = "";
+    error.textContent = reset.error || "";
     setStep(reset.stage);
-  });
+  };
+  const showPopup = () => { resetPopup(); modal.hidden = false; phoneInput.focus(); };
+  changeNumber.addEventListener("click", resetPopup);
 
   const json = async (response) => {
     const data = await response.json().catch(() => ({}));

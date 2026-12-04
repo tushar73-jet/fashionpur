@@ -14,7 +14,7 @@
   }
 
   function resetVerification() {
-    return { stage: "number", requestId: null, phone: null, resendUntil: 0 };
+    return { stage: "number", requestId: null, phone: null, resendUntil: 0, consent: false, error: null };
   }
 
   function shopperError(message) {

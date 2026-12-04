@@ -22,7 +22,7 @@ async function popupStateContract() {
     DEFAULT_OTP_LENGTH: number;
     isOtpCode(value: string, length?: number): boolean;
     maskPhone(phone: string, dialingCode: string): string;
-    resetVerification(): { stage: string; requestId: null; phone: null; resendUntil: 0 };
+    resetVerification(): { stage: string; requestId: null; phone: null; resendUntil: 0; consent: false; error: null };
     shopperError(message: string): string;
   };
 }
@@ -42,6 +42,8 @@ test("changing a number discards the old OTP request and resend cooldown", async
   assert.equal(reset.requestId, null);
   assert.equal(reset.phone, null);
   assert.equal(reset.resendUntil, 0);
+  assert.equal(reset.consent, false);
+  assert.equal(reset.error, null);
 });
 
 test("the popup contract never exposes raw provider errors to shoppers", async () => {
@@ -143,9 +145,9 @@ test("MSG91 Widget access-token verification accepts only a provider-verified in
     return new Response(JSON.stringify({ type: "success", message: "14165550123" }), { status: 200 });
   });
   assert.equal(phone, "+14165550123");
-  assert.match(requested.url ?? "", /verifyAccessToken$/);
-  assert.equal(requested.authkey, undefined);
-  assert.deepEqual(requested.body, { authkey: "server-auth-key", "access-token": "verified-widget-token" });
+  assert.match(requested.url ?? "", /^https:\/\/api\.msg91\.com\/api\/v5\/widget\/verifyAccessToken$/);
+  assert.equal(requested.authkey, "server-auth-key");
+  assert.deepEqual(requested.body, { "access-token": "verified-widget-token" });
 });
 
 test("MSG91 Widget verification uses its access-token instead of the success message", () => {
