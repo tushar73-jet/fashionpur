@@ -2,6 +2,7 @@ import { getIdentityService } from "../services/identity-runtime.server";
 import { verifyMsg91WidgetAccessToken } from "../services/msg91-widget.server";
 import { loginHandoffUrl, safeStorefrontReturnPath } from "../services/login-handoff.server";
 import { otpCorrelationId, otpDiagnostic, otpFailureCategory } from "../services/otp-diagnostics.server";
+import { shopperOtpError } from "../services/otp-error.server";
 import { isAllowedStorefrontOrigin, options, response } from "../services/storefront-api.server";
 
 export async function loader({ request }: { request: Request }) {
@@ -26,6 +27,6 @@ export async function action({ request }: { request: Request }) {
     return response(request, { handoffUrl: loginHandoffUrl(handoff.code) });
   } catch (error) {
     otpDiagnostic("otp.widget.verify.failed", correlationId, { category: otpFailureCategory(error) });
-    return response(request, { error: error instanceof Error ? error.message : "Unable to verify code." }, 400);
+    return response(request, { error: shopperOtpError(error) }, 400);
   }
 }

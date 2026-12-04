@@ -4,8 +4,9 @@
    Do not use the online-store App Proxy for profile sessions.
 2. Add `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`, `SHOPIFY_APP_URL`,
    `CUSTOMER_ACCOUNT_URL`, `IDENTITY_SESSION_SECRET`, `DATABASE_URL`, `DIRECT_URL`,
-   `OTP_PROVIDER`, `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID` and approved MSG91
-   flow configuration to the deployment secret manager. Never put them in
+   `OTP_PROVIDER`, `MSG91_WIDGET_ID`, `MSG91_WIDGET_TOKEN`, `MSG91_AUTH_KEY`, and
+   approved MSG91 Widget configuration to the deployment secret manager. Configure
+   the Widget and Theme App Embed to use the same four-digit OTP length. Never put them in
    storefront code or chat.
 3. Request Shopify protected customer-data approval, then install/re-authorize
    the app for its declared scopes.
