@@ -81,6 +81,14 @@ export class MockOtpProvider implements OtpProvider {
 
 export function getOtpProvider(env = process.env): OtpProvider {
   const provider = env.OTP_PROVIDER ?? "mock";
+  if (provider === "msg91-widget") {
+    // The widget verifies its access token separately on the server. Keep the
+    // legacy SendOTP endpoints unavailable; never substitute a mock provider.
+    const unavailable = async (): Promise<never> => {
+      throw new Error("Use the Fashionpur storefront sign-in to verify your phone.");
+    };
+    return { send: unavailable, verify: unavailable };
+  }
   if (provider === "msg91") {
     if (!env.MSG91_AUTH_KEY || !env.MSG91_TEMPLATE_ID) {
       throw new Error("MSG91_AUTH_KEY and MSG91_TEMPLATE_ID are required for OTP_PROVIDER=msg91.");
