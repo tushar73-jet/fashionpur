@@ -249,8 +249,8 @@
         error.textContent = "Choose a country from the list, or enter the complete number with + country code.";
         return;
       }
-      const dialingCode = selected?.value.match(/\+(\d+)/)?.[1];
-      phone = raw.startsWith("+") ? raw : `+${dialingCode}${raw.replace(/\D/g, "")}`;
+      const selectedDialingCode = selected?.value.match(/\+(\d+)/)?.[1];
+      phone = raw.startsWith("+") ? raw : `+${selectedDialingCode}${raw.replace(/\D/g, "")}`;
       if (!/^\+\d{7,15}$/.test(phone)) {
         error.textContent = "Enter a valid international mobile number.";
         return;
