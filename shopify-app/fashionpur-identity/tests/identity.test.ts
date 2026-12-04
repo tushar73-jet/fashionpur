@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
 import { IdentityService, normalizePhone } from "../app/services/identity.server";
 import { getOtpProvider, MockOtpProvider } from "../app/services/otp.server";
 import { assertCsrf } from "../app/services/customer-session.server";
@@ -9,6 +10,44 @@ import { extractMsg91WidgetAccessToken, retryChannelForWidget } from "../app/ser
 import { isAllowedStorefrontOrigin, response as storefrontResponse } from "../app/services/storefront-api.server";
 import { safeStorefrontReturnPath } from "../app/services/login-handoff.server";
 import { otpCorrelationId, otpFailureCategory } from "../app/services/otp-diagnostics.server";
+
+async function popupStateContract() {
+  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
+  const context: Record<string, unknown> = {};
+  context.window = context;
+  context.globalThis = context;
+  vm.runInNewContext(source, context);
+  return context.FashionpurIdentityPopupState as {
+    DEFAULT_OTP_LENGTH: number;
+    isOtpCode(value: string, length?: number): boolean;
+    maskPhone(phone: string, dialingCode: string): string;
+    resetVerification(): { stage: string; requestId: null; phone: null; resendUntil: 0 };
+    shopperError(message: string): string;
+  };
+}
+
+test("the popup contract uses a four-digit OTP and masks the verified mobile number", async () => {
+  const popup = await popupStateContract();
+  assert.equal(popup.DEFAULT_OTP_LENGTH, 4);
+  assert.equal(popup.isOtpCode("4826"), true);
+  assert.equal(popup.isOtpCode("48261"), false);
+  assert.equal(popup.maskPhone("+919934456783", "+91"), "+91 ••••••6783");
+});
+
+test("changing a number discards the old OTP request and resend cooldown", async () => {
+  const popup = await popupStateContract();
+  const reset = popup.resetVerification();
+  assert.equal(reset.stage, "number");
+  assert.equal(reset.requestId, null);
+  assert.equal(reset.phone, null);
+  assert.equal(reset.resendUntil, 0);
+});
+
+test("the popup contract never exposes raw provider errors to shoppers", async () => {
+  const popup = await popupStateContract();
+  assert.equal(popup.shopperError("OTP expired"), "That code is incorrect or has expired. Request a new code.");
+  assert.equal(popup.shopperError("MSG91 upstream 500 authkey=secret"), "We couldn't verify your number. Please try again.");
+});
 
 test("the staging app embed falls back to the deployed account origin", async () => {
   const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");

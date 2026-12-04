@@ -2,11 +2,13 @@
   const DISMISS = "fashionpur_identity_popup_dismissed_until";
   const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], .fp-mobile-nav a[href^='/account']";
   const host = document.querySelector("fashionpur-identity");
-  if (!host) return;
+  const popupState = window.FashionpurIdentityPopupState;
+  if (!host || !popupState) return;
 
   const endpoint = host.dataset.cartEndpoint;
   const accountUrl = host.dataset.accountUrl;
   const delay = Number(host.dataset.delay || 3000);
+  const otpLength = Number(host.dataset.otpLength || popupState.DEFAULT_OTP_LENGTH);
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
   let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, resendUntil = 0, resendTimer, storefrontAuthenticated = false, otpState = "idle";
 
@@ -51,7 +53,7 @@
   const modal = document.createElement("section");
   modal.className = "fashionpur-otp";
   modal.hidden = true;
-  modal.innerHTML = '<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button><p>FASHIONPUR</p><h2 id="fashionpur-otp-title">Save your bag</h2><p data-copy>Enter your mobile number to save your cart.</p><input class="fashionpur-otp__country" list="fashionpur-otp-countries" aria-label="Search country or dialing code" placeholder="Search country or dialing code" autocomplete="off"><datalist id="fashionpur-otp-countries"><option data-code="IN" value="🇮🇳 India +91"><option data-code="US" value="🇺🇸 United States +1"><option data-code="CA" value="🇨🇦 Canada +1"><option data-code="GB" value="🇬🇧 United Kingdom +44"><option data-code="AE" value="🇦🇪 United Arab Emirates +971"><option data-code="SA" value="🇸🇦 Saudi Arabia +966"><option data-code="QA" value="🇶🇦 Qatar +974"><option data-code="KW" value="🇰🇼 Kuwait +965"><option data-code="BH" value="🇧🇭 Bahrain +973"><option data-code="OM" value="🇴🇲 Oman +968"><option data-code="DE" value="🇩🇪 Germany +49"><option data-code="FR" value="🇫🇷 France +33"><option data-code="IT" value="🇮🇹 Italy +39"><option data-code="ES" value="🇪🇸 Spain +34"><option data-code="NL" value="🇳🇱 Netherlands +31"><option data-code="BE" value="🇧🇪 Belgium +32"><option data-code="IE" value="🇮🇪 Ireland +353"><option data-code="SE" value="🇸🇪 Sweden +46"><option data-code="CH" value="🇨🇭 Switzerland +41"></datalist><input class="fashionpur-otp__phone" type="tel" placeholder="Mobile number" inputmode="tel" autocomplete="tel"><input class="fashionpur-otp__code" hidden type="text" placeholder="6-digit OTP" inputmode="numeric" autocomplete="one-time-code"><div id="fashionpur-msg91-captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Send me Fashionpur offers on WhatsApp</label><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">Get OTP</button><button class="fashionpur-otp__dismiss" type="button">Not now</button></div>';
+  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">Welcome to Fashionpur</h2><p class="fashionpur-otp__intro">Sign in or create your account</p><label class="fashionpur-otp__label" for="fashionpur-otp-phone">Mobile number</label><input class="fashionpur-otp__country" list="fashionpur-otp-countries" aria-label="Country or dialing code" autocomplete="off"><datalist id="fashionpur-otp-countries"><option data-code="IN" value="🇮🇳 India +91"><option data-code="US" value="🇺🇸 United States +1"><option data-code="CA" value="🇨🇦 Canada +1"><option data-code="GB" value="🇬🇧 United Kingdom +44"><option data-code="AE" value="🇦🇪 United Arab Emirates +971"><option data-code="SA" value="🇸🇦 Saudi Arabia +966"><option data-code="QA" value="🇶🇦 Qatar +974"><option data-code="KW" value="🇰🇼 Kuwait +965"><option data-code="BH" value="🇧🇭 Bahrain +973"><option data-code="OM" value="🇴🇲 Oman +968"><option data-code="DE" value="🇩🇪 Germany +49"><option data-code="FR" value="🇫🇷 France +33"><option data-code="IT" value="🇮🇹 Italy +39"><option data-code="ES" value="🇪🇸 Spain +34"><option data-code="NL" value="🇳🇱 Netherlands +31"><option data-code="BE" value="🇧🇪 Belgium +32"><option data-code="IE" value="🇮🇪 Ireland +353"><option data-code="SE" value="🇸🇪 Sweden +46"><option data-code="CH" value="🇨🇭 Switzerland +41"></datalist><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="Enter mobile number" inputmode="tel" autocomplete="tel"><div id="fashionpur-msg91-captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Receive offers and updates on WhatsApp <span>(optional)</span></label><p class="fashionpur-otp__terms">By continuing, you agree to our Terms and Privacy Policy.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">Continue securely</button><button class="fashionpur-otp__dismiss" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div>`;
   document.body.append(modal);
 
   const button = modal.querySelector(".fashionpur-otp__continue");
@@ -60,11 +62,23 @@
   const codeInput = modal.querySelector(".fashionpur-otp__code");
   const error = modal.querySelector(".fashionpur-otp__error");
   const consent = modal.querySelector(".fashionpur-otp__consent input");
-  const copy = modal.querySelector("[data-copy]");
+  const numberStep = modal.querySelector('[data-step="number"]');
+  const codeStep = modal.querySelector('[data-step="code"]');
+  const destination = modal.querySelector("[data-otp-destination]");
+  const changeNumber = modal.querySelector(".fashionpur-otp__change");
   const countries = [...modal.querySelectorAll("#fashionpur-otp-countries option")];
   const countryOption = (value) => countries.find((option) => option.dataset.code === value || option.value === value);
   const suggested = countryOption(host.dataset.country) || countryOption("IN");
   countryInput.value = suggested.value;
+
+  const dialingCode = () => `+${countryOption(countryInput.value)?.value.match(/\+(\d+)/)?.[1] || "91"}`;
+  const setStep = (step) => {
+    numberStep.hidden = step !== "number";
+    codeStep.hidden = step !== "code";
+    button.textContent = step === "number" ? "Continue securely" : "Verify & continue";
+    if (step === "number") phoneInput.focus(); else codeInput.focus();
+  };
+  const showError = (item) => { error.textContent = popupState.shopperError(item?.message || item); };
 
   const dismiss = () => {
     modal.hidden = true;
@@ -73,6 +87,18 @@
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   modal.querySelector(".fashionpur-otp__dismiss").addEventListener("click", dismiss);
   const showPopup = () => { modal.hidden = false; phoneInput.focus(); };
+  changeNumber.addEventListener("click", () => {
+    const reset = popupState.resetVerification();
+    clearInterval(resendTimer);
+    requestId = reset.requestId;
+    phone = reset.phone;
+    resendUntil = reset.resendUntil;
+    otpState = "idle";
+    codeInput.value = "";
+    resend.hidden = true;
+    error.textContent = "";
+    setStep(reset.stage);
+  });
 
   const json = async (response) => {
     const data = await response.json().catch(() => ({}));
@@ -207,7 +233,7 @@
     } catch (item) {
       resend.disabled = false;
       resend.textContent = "Resend OTP";
-      error.textContent = item.message;
+      showError(item);
     } finally {
       if (otpState === "resending") otpState = "awaiting-code";
     }
@@ -235,25 +261,22 @@
       try {
         await sendWidgetOtp();
         otpState = "awaiting-code";
-        codeInput.hidden = false;
-        phoneInput.hidden = true;
-        countryInput.hidden = true;
-        copy.textContent = `OTP sent to ${phone}.`;
-        button.textContent = "Verify OTP";
+        destination.textContent = popupState.maskPhone(phone, dialingCode());
+        setStep("code");
         resendUntil = Date.now() + 30000;
         countdown();
         codeInput.focus();
       } catch (item) {
-        error.textContent = item.message;
-        button.textContent = "Get OTP";
+        showError(item);
+        button.textContent = "Continue securely";
       } finally {
         if (otpState === "sending") otpState = "idle";
         button.disabled = false;
       }
       return;
     }
-    if (!/^\d{4,8}$/.test(codeInput.value.trim())) {
-      error.textContent = "Enter the OTP sent to your phone.";
+    if (!popupState.isOtpCode(codeInput.value, otpLength)) {
+      error.textContent = `Enter the ${otpLength}-digit code sent to your phone.`;
       return;
     }
     otpState = "verifying";
@@ -266,11 +289,11 @@
       // HttpOnly cookie there; no reusable session credential is exposed here.
       location.assign(result.handoffUrl);
     } catch (item) {
-      error.textContent = item.message;
+      showError(item);
     } finally {
       if (otpState === "verifying") otpState = "awaiting-code";
       button.disabled = false;
-      button.textContent = "Verify OTP";
+      button.textContent = "Verify & continue";
     }
   });
 
