@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { IdentityService, normalizePhone } from "../app/services/identity.server";
-import { MockOtpProvider } from "../app/services/otp.server";
+import { getOtpProvider, MockOtpProvider } from "../app/services/otp.server";
 import { assertCsrf } from "../app/services/customer-session.server";
 import { getMsg91WidgetConfig, verifyMsg91WidgetAccessToken } from "../app/services/msg91-widget.server";
 import { extractMsg91WidgetAccessToken, retryChannelForWidget } from "../app/services/msg91-widget-contract";
@@ -73,6 +73,17 @@ test("MSG91 Widget configuration requires its SDK credentials instead of a SendO
   assert.throws(() => getMsg91WidgetConfig({ OTP_PROVIDER: "msg91-widget", MSG91_WIDGET_ID: "widget-id" }), /MSG91_WIDGET_TOKEN/);
 });
 
+test("widget mode supports verified identities while rejecting legacy OTP endpoints", async () => {
+  const provider = getOtpProvider({ OTP_PROVIDER: "msg91-widget", NODE_ENV: "production" });
+  const service = new IdentityService(provider);
+  const identity = await service.completeVerifiedPhone("+14165550123", false, null);
+  const handoff = await service.createLoginHandoff(identity.id, "/cart");
+  const completed = await service.consumeLoginHandoff(handoff.code);
+  assert.ok(await service.getSession(completed.session.token));
+  await assert.rejects(() => provider.send("+14165550123"), /storefront sign-in/);
+  await assert.rejects(() => provider.verify("+14165550123", "request", "1234"), /storefront sign-in/);
+});
+
 test("MSG91 Widget access-token verification accepts only a provider-verified international phone", async () => {
   const requested: { url?: string; authkey?: string; body?: unknown } = {};
   const phone = await verifyMsg91WidgetAccessToken("verified-widget-token", {
@@ -88,8 +99,8 @@ test("MSG91 Widget access-token verification accepts only a provider-verified in
   });
   assert.equal(phone, "+14165550123");
   assert.match(requested.url ?? "", /verifyAccessToken$/);
-  assert.equal(requested.authkey, "server-auth-key");
-  assert.deepEqual(requested.body, { "access-token": "verified-widget-token" });
+  assert.equal(requested.authkey, undefined);
+  assert.deepEqual(requested.body, { authkey: "server-auth-key", "access-token": "verified-widget-token" });
 });
 
 test("MSG91 Widget verification uses its access-token instead of the success message", () => {
