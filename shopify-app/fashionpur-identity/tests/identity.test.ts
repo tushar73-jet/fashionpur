@@ -10,6 +10,7 @@ import { extractMsg91WidgetAccessToken, retryChannelForWidget } from "../app/ser
 import { isAllowedStorefrontOrigin, response as storefrontResponse } from "../app/services/storefront-api.server";
 import { safeStorefrontReturnPath } from "../app/services/login-handoff.server";
 import { otpCorrelationId, otpFailureCategory } from "../app/services/otp-diagnostics.server";
+import { shopperOtpError } from "../app/services/otp-error.server";
 
 async function popupStateContract() {
   const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
@@ -47,6 +48,11 @@ test("the popup contract never exposes raw provider errors to shoppers", async (
   const popup = await popupStateContract();
   assert.equal(popup.shopperError("OTP expired"), "That code is incorrect or has expired. Request a new code.");
   assert.equal(popup.shopperError("MSG91 upstream 500 authkey=secret"), "We couldn't verify your number. Please try again.");
+});
+
+test("OTP routes return customer-safe errors without provider details", () => {
+  assert.equal(shopperOtpError(new Error("MSG91 could not validate this OTP: authkey=secret")), "That code is incorrect or has expired. Request a new code.");
+  assert.equal(shopperOtpError(new Error("database transaction failed")), "We couldn't complete your sign-in. Please try again.");
 });
 
 test("the staging app embed falls back to the deployed account origin", async () => {
