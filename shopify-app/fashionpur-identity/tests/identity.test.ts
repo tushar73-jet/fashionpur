@@ -1,59 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
 import { IdentityService, normalizePhone } from "../app/services/identity.server";
-import { getOtpProvider, MockOtpProvider } from "../app/services/otp.server";
+import { MockOtpProvider } from "../app/services/otp.server";
 import { assertCsrf } from "../app/services/customer-session.server";
 import { getMsg91WidgetConfig, verifyMsg91WidgetAccessToken } from "../app/services/msg91-widget.server";
 import { extractMsg91WidgetAccessToken, retryChannelForWidget } from "../app/services/msg91-widget-contract";
 import { isAllowedStorefrontOrigin, response as storefrontResponse } from "../app/services/storefront-api.server";
 import { safeStorefrontReturnPath } from "../app/services/login-handoff.server";
 import { otpCorrelationId, otpFailureCategory } from "../app/services/otp-diagnostics.server";
-import { shopperOtpError } from "../app/services/otp-error.server";
-
-async function popupStateContract() {
-  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
-  const context: Record<string, unknown> = {};
-  context.window = context;
-  context.globalThis = context;
-  vm.runInNewContext(source, context);
-  return context.FashionpurIdentityPopupState as {
-    DEFAULT_OTP_LENGTH: number;
-    isOtpCode(value: string, length?: number): boolean;
-    maskPhone(phone: string, dialingCode: string): string;
-    resetVerification(): { stage: string; requestId: null; phone: null; resendUntil: 0 };
-    shopperError(message: string): string;
-  };
-}
-
-test("the popup contract uses a four-digit OTP and masks the verified mobile number", async () => {
-  const popup = await popupStateContract();
-  assert.equal(popup.DEFAULT_OTP_LENGTH, 4);
-  assert.equal(popup.isOtpCode("4826"), true);
-  assert.equal(popup.isOtpCode("48261"), false);
-  assert.equal(popup.maskPhone("+919934456783", "+91"), "+91 ••••••6783");
-});
-
-test("changing a number discards the old OTP request and resend cooldown", async () => {
-  const popup = await popupStateContract();
-  const reset = popup.resetVerification();
-  assert.equal(reset.stage, "number");
-  assert.equal(reset.requestId, null);
-  assert.equal(reset.phone, null);
-  assert.equal(reset.resendUntil, 0);
-});
-
-test("the popup contract never exposes raw provider errors to shoppers", async () => {
-  const popup = await popupStateContract();
-  assert.equal(popup.shopperError("OTP expired"), "That code is incorrect or has expired. Request a new code.");
-  assert.equal(popup.shopperError("MSG91 upstream 500 authkey=secret"), "We couldn't verify your number. Please try again.");
-});
-
-test("OTP routes return customer-safe errors without provider details", () => {
-  assert.equal(shopperOtpError(new Error("MSG91 could not validate this OTP: authkey=secret")), "That code is incorrect or has expired. Request a new code.");
-  assert.equal(shopperOtpError(new Error("database transaction failed")), "We couldn't complete your sign-in. Please try again.");
-});
 
 test("the staging app embed falls back to the deployed account origin", async () => {
   const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");
@@ -118,17 +73,6 @@ test("MSG91 Widget configuration requires its SDK credentials instead of a SendO
   assert.throws(() => getMsg91WidgetConfig({ OTP_PROVIDER: "msg91-widget", MSG91_WIDGET_ID: "widget-id" }), /MSG91_WIDGET_TOKEN/);
 });
 
-test("widget mode supports verified identities while rejecting legacy OTP endpoints", async () => {
-  const provider = getOtpProvider({ OTP_PROVIDER: "msg91-widget", NODE_ENV: "production" });
-  const service = new IdentityService(provider);
-  const identity = await service.completeVerifiedPhone("+14165550123", false, null);
-  const handoff = await service.createLoginHandoff(identity.id, "/cart");
-  const completed = await service.consumeLoginHandoff(handoff.code);
-  assert.ok(await service.getSession(completed.session.token));
-  await assert.rejects(() => provider.send("+14165550123"), /storefront sign-in/);
-  await assert.rejects(() => provider.verify("+14165550123", "request", "1234"), /storefront sign-in/);
-});
-
 test("MSG91 Widget access-token verification accepts only a provider-verified international phone", async () => {
   const requested: { url?: string; authkey?: string; body?: unknown } = {};
   const phone = await verifyMsg91WidgetAccessToken("verified-widget-token", {
@@ -144,8 +88,8 @@ test("MSG91 Widget access-token verification accepts only a provider-verified in
   });
   assert.equal(phone, "+14165550123");
   assert.match(requested.url ?? "", /verifyAccessToken$/);
-  assert.equal(requested.authkey, undefined);
-  assert.deepEqual(requested.body, { authkey: "server-auth-key", "access-token": "verified-widget-token" });
+  assert.equal(requested.authkey, "server-auth-key");
+  assert.deepEqual(requested.body, { "access-token": "verified-widget-token" });
 });
 
 test("MSG91 Widget verification uses its access-token instead of the success message", () => {

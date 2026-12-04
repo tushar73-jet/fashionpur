@@ -3,7 +3,6 @@
   under Shopify App Proxy. That lets the app set a host-only secure cookie.
 {% endcomment %}
 {{ 'fashionpur-identity.css' | asset_url | stylesheet_tag }}
-<script src="{{ 'fashionpur-identity-popup-state.js' | asset_url }}" defer="defer"></script>
 <script src="{{ 'fashionpur-identity.js' | asset_url }}" defer="defer"></script>
 <fashionpur-identity
   data-account-url="{{ block.settings.account_url | default: 'https://fashionpur.onrender.com' | escape }}"
@@ -11,7 +10,6 @@
   data-return-to="{{ request.path | escape }}"
   data-delay="{{ block.settings.delay_seconds | times: 1000 }}"
   data-country="{{ localization.country.iso_code | default: 'IN' }}"
-  data-otp-length="{{ block.settings.otp_length }}"
   {{ block.shopify_attributes }}
 >
   <button type="button" class="fashionpur-identity__button" data-identity-login>
@@ -27,8 +25,7 @@
   "settings": [
     { "type": "url", "id": "account_url", "label": "Customer account URL", "info": "Use your dedicated HTTPS account origin, e.g. https://account.fashionpur.com/account/login" },
     { "type": "text", "id": "button_label", "label": "Button label", "default": "Sign in" },
-    { "type": "range", "id": "delay_seconds", "label": "Cart popup delay", "min": 0, "max": 30, "step": 1, "default": 3 },
-    { "type": "range", "id": "otp_length", "label": "OTP length", "min": 4, "max": 8, "step": 1, "default": 4, "info": "Must match the MSG91 Widget configuration." }
+    { "type": "range", "id": "delay_seconds", "label": "Cart popup delay", "min": 0, "max": 30, "step": 1, "default": 3 }
   ]
 }
 {% endschema %}
