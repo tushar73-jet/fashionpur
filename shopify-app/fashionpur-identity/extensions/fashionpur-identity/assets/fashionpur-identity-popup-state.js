@@ -19,6 +19,9 @@
 
   function shopperError(message) {
     const value = String(message ?? "").toLowerCase();
+    if (/captcha/.test(value)) return "Verification check failed. Refresh the page and try again.";
+    if (/timed out/.test(value)) return "The request took too long. Check for a message before trying again.";
+    if (/invalid widget|authentication|authkey|token/.test(value)) return "Verification is temporarily unavailable. Please try again later.";
     if (/invalid|incorrect|expired|request a new code/.test(value)) {
       return "That code is incorrect or has expired. Request a new code.";
     }
