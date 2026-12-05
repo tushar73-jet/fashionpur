@@ -150,7 +150,11 @@
       : reason?.data?.errors || reason?.data?.message || reason?.message || reason?.error;
     return new Error(typeof message === "string" && message.trim() ? message : "MSG91 could not process this request.");
   };
-  const asPromise = (call) => new Promise((resolve, reject) => call(resolve, reject));
+  const asPromise = (call) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("verification service timed out")), 20000);
+    const finish = (callback) => (value) => { clearTimeout(timer); callback(value); };
+    try { call(finish(resolve), finish(reject)); } catch (error) { clearTimeout(timer); reject(error); }
+  });
   const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const widgetData = () => typeof window.getWidgetData === "function" ? window.getWidgetData() : null;
   const waitForWidgetReady = async () => {
