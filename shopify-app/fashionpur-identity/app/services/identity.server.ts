@@ -8,6 +8,21 @@ export type ConsentEvidence = {
   policyVersion: string;
 };
 
+export type CustomerBagLine = {
+  title: string;
+  quantity: number;
+  unitPrice: number | null;
+  imageUrl: string | null;
+};
+
+export type CustomerBagSummary = {
+  currencyCode: string | null;
+  totalAmount: number | null;
+  itemCount: number;
+  lastActivityAt: Date;
+  items: CustomerBagLine[];
+};
+
 export type CustomerIdentity = {
   id: string;
   phone: string;
@@ -32,6 +47,7 @@ export interface IdentityGateway {
   updateProfile(identityId: string, profile: { name?: string; email?: string }): Promise<CustomerIdentity>;
   updateMarketingConsent(identityId: string, optedIn: boolean): Promise<CustomerIdentity>;
   claimCart(identityId: string, cartToken: string | null, claimSecret: string | null): Promise<void>;
+  getActiveBag(identityId: string): Promise<CustomerBagSummary | null>;
 }
 
 type OtpChallenge = {
@@ -175,6 +191,8 @@ export class IdentityService implements IdentityGateway {
   }
 
   async claimCart(identityId: string, cartToken: string | null, claimSecret: string | null) { void identityId; void cartToken; void claimSecret; }
+
+  async getActiveBag(identityId: string): Promise<CustomerBagSummary | null> { void identityId; return null; }
 
   private consumeRateLimit(key: string) {
     const now = Date.now();

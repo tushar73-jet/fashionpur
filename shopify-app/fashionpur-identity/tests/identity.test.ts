@@ -11,6 +11,8 @@ import { isAllowedStorefrontOrigin, response as storefrontResponse } from "../ap
 import { safeStorefrontReturnPath } from "../app/services/login-handoff.server";
 import { otpCorrelationId, otpFailureCategory } from "../app/services/otp-diagnostics.server";
 import { shopperOtpError } from "../app/services/otp-error.server";
+import { getIdentityService } from "../app/services/identity-runtime.server";
+import { action as profileAction, loader as profileLoader } from "../app/routes/account.profile";
 
 async function popupStateContract() {
   const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
@@ -67,13 +69,116 @@ test("provider error extraction handles MSG91 string, array, and nested data.err
   assert.equal(popup.extractProviderError(null), "MSG91 could not process this request.");
 });
 
-test("the customer profile page shows only verified mobile and logout", async () => {
-  const profile = await readFile(new URL("../app/routes/account.profile.tsx", import.meta.url), "utf8");
-  assert.match(profile, /Verified mobile:/);
-  assert.match(profile, /Log out/);
-  assert.doesNotMatch(profile, /type="email"/);
-  assert.doesNotMatch(profile, /name="email"/);
-  assert.doesNotMatch(profile, /name="name"/);
+test("the redesigned customer profile supports verified mobile, optional name/email, honest empty states, WhatsApp opt-out, bag, help, and CSRF logout", async () => {
+  const profileSource = await readFile(new URL("../app/routes/account.profile.tsx", import.meta.url), "utf8");
+  assert.match(profileSource, /Verified mobile/);
+  assert.match(profileSource, /name="name"/);
+  assert.match(profileSource, /name="email"/);
+  assert.match(profileSource, /No synced orders available yet/);
+  assert.match(profileSource, /No saved addresses synced yet/);
+  assert.match(profileSource, /Shopping bag/);
+  assert.match(profileSource, /WhatsApp updates/);
+  assert.match(profileSource, /Continue shopping/);
+  assert.match(profileSource, /Log out/);
+
+  const previousProvider = process.env.OTP_PROVIDER;
+  const previousDb = process.env.DATABASE_URL;
+  process.env.OTP_PROVIDER = "mock";
+  delete process.env.DATABASE_URL;
+  const globalStore = globalThis as typeof globalThis & { fashionpurIdentity?: unknown };
+  delete globalStore.fashionpurIdentity;
+
+  try {
+    const service = getIdentityService();
+    const identity = await service.completeVerifiedPhone("+919934423623", true, "en-IN");
+    const session = await service.createSession(identity.id);
+    const cookie = `fashionpur_identity_dev=${encodeURIComponent(session.token)}`;
+
+    await assert.rejects(
+      () => profileLoader({ request: new Request("https://account-staging.fashionpur.com/account/profile") }),
+      (err: unknown) => err instanceof Response && err.status === 401,
+    );
+
+    const loadRes = await profileLoader({
+      request: new Request("https://account-staging.fashionpur.com/account/profile?return_to=%2Fcollections%2Fsarees&cart_token=secret-cart-token", {
+        headers: { cookie },
+      }),
+    });
+    assert.equal(loadRes.status, 200);
+    assert.equal(loadRes.headers.get("cache-control"), "no-store, max-age=0");
+    const rawJson = await loadRes.text();
+    assert.doesNotMatch(rawJson, /secret-cart-token/);
+    assert.doesNotMatch(rawJson, new RegExp(session.token));
+    const loaded = JSON.parse(rawJson);
+    assert.equal(loaded.profile.phone, "+919934423623");
+    assert.equal(loaded.profile.marketingConsent.source, "otp-login");
+    assert.equal(loaded.continueShoppingUrl, "https://www.fashionpur.com/collections/sarees");
+    assert.equal(loaded.bag, null);
+
+    // Rejects invalid CSRF
+    const badCsrf = new FormData();
+    badCsrf.set("intent", "profile");
+    badCsrf.set("csrf", "wrong");
+    await assert.rejects(
+      () => profileAction({ request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: badCsrf }) }),
+      (err: unknown) => err instanceof Response && err.status === 403,
+    );
+
+    // Rejects invalid email cleanly with 400 inline error
+    const badEmail = new FormData();
+    badEmail.set("intent", "profile");
+    badEmail.set("csrf", session.csrfToken);
+    badEmail.set("name", "Ananya");
+    badEmail.set("email", "not-an-email");
+    const badEmailRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: badEmail }),
+    });
+    assert.equal(badEmailRes.status, 400);
+    assert.match(await badEmailRes.text(), /Enter a valid email address/);
+
+    // Saves valid name + email
+    const saveProfile = new FormData();
+    saveProfile.set("intent", "profile");
+    saveProfile.set("csrf", session.csrfToken);
+    saveProfile.set("name", "Ananya Sharma");
+    saveProfile.set("email", "ananya@example.com");
+    saveProfile.set("returnPath", "/collections/sarees");
+    const saveRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: saveProfile }),
+    });
+    assert.equal(saveRes.status, 302);
+    assert.equal(saveRes.headers.get("location"), "/account/profile?return_to=%2Fcollections%2Fsarees&saved=profile");
+    const updated = await service.getSession(session.token);
+    assert.equal(updated?.identity.name, "Ananya Sharma");
+    assert.equal(updated?.identity.email, "ananya@example.com");
+
+    // Opts out of WhatsApp consent
+    const optOut = new FormData();
+    optOut.set("intent", "consent");
+    optOut.set("csrf", session.csrfToken);
+    const optOutRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: optOut }),
+    });
+    assert.equal(optOutRes.status, 302);
+    assert.equal((await service.getSession(session.token))?.identity.marketingConsent, null);
+
+    // Logout destroys session and clears cookie
+    const logoutForm = new FormData();
+    logoutForm.set("intent", "logout");
+    logoutForm.set("csrf", session.csrfToken);
+    const logoutRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: logoutForm }),
+    });
+    assert.equal(logoutRes.status, 302);
+    assert.equal(logoutRes.headers.get("location"), "/account/login");
+    assert.equal(await service.getSession(session.token), null);
+  } finally {
+    delete globalStore.fashionpurIdentity;
+    if (previousProvider === undefined) delete process.env.OTP_PROVIDER;
+    else process.env.OTP_PROVIDER = previousProvider;
+    if (previousDb === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDb;
+  }
 });
 
 test("OTP routes return customer-safe errors without provider details", () => {

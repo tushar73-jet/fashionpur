@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import prisma from "../db.server";
-import type { CustomerIdentity, IdentityGateway } from "./identity.server";
+import type { CustomerBagSummary, CustomerIdentity, IdentityGateway } from "./identity.server";
 import { normalizePhone } from "./identity.server";
 import type { OtpProvider } from "./otp.server";
 
@@ -105,6 +105,28 @@ export class PrismaIdentityService implements IdentityGateway {
 
   async claimCart(identityId: string, cartToken: string | null, claimSecret: string | null) {
     if (cartToken && claimSecret && claimSecret.length >= 32) await prisma.customerCart.updateMany({ where: { shopifyCartToken: cartToken, claimSecretHash: hash(claimSecret), customerId: null }, data: { customerId: identityId } });
+  }
+
+  async getActiveBag(identityId: string): Promise<CustomerBagSummary | null> {
+    const cart = await prisma.customerCart.findFirst({
+      where: { customerId: identityId, status: "active" },
+      orderBy: { lastActivityAt: "desc" },
+      include: { lines: { orderBy: { updatedAt: "desc" } } },
+    });
+    if (!cart || cart.lines.length === 0) return null;
+    const items = cart.lines.map((line) => ({
+      title: line.title,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice == null ? null : Number(line.unitPrice),
+      imageUrl: line.imageUrl ?? null,
+    }));
+    return {
+      currencyCode: cart.currencyCode ?? null,
+      totalAmount: cart.totalAmount == null ? null : Number(cart.totalAmount),
+      itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
+      lastActivityAt: cart.lastActivityAt,
+      items,
+    };
   }
 
   private limit(key: string) { const now = Date.now(); const current = this.limits.get(key); const entry = !current || current.resetAt <= now ? { count: 0, resetAt: now + OTP_WINDOW_MS } : current; if (entry.count >= MAX_SENDS) throw new Error("Too many codes requested. Please try again later."); entry.count += 1; this.limits.set(key, entry); }
