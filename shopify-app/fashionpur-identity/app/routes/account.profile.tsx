@@ -58,6 +58,15 @@ function safeStorefrontOrigin() {
   return "https://www.fashionpur.com";
 }
 
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;|&apos;/g, "'");
+}
+
 function safeImageUrl(value: string | null): string | null {
   if (!value) return null;
   const trimmed = value.trim();
@@ -121,7 +130,10 @@ export async function loader({ request }: { request: Request }) {
           totalAmount: bag.totalAmount,
           itemCount: bag.itemCount,
           lastActivityAt: bag.lastActivityAt.toISOString(),
-          items: bag.items,
+          items: bag.items.map((item) => ({
+          ...item,
+          title: decodeHtmlEntities(item.title),
+        })),
         }
       : null,
     csrfToken,

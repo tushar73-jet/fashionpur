@@ -91,6 +91,13 @@ test("the redesigned customer profile supports verified mobile, optional name/em
   try {
     const service = getIdentityService();
     const identity = await service.completeVerifiedPhone("+919934423623", true, "en-IN");
+    service.getActiveBag = async () => ({
+      currencyCode: "INR",
+      totalAmount: 3499,
+      itemCount: 1,
+      lastActivityAt: new Date("2026-12-07T08:30:00Z"),
+      items: [{ title: "Dusty Pink Saree &amp; Sequin Blouse", quantity: 1, unitPrice: 3499, imageUrl: "https://cdn.shopify.com/s/files/test.jpg" }],
+    });
     const session = await service.createSession(identity.id);
     const cookie = `fashionpur_identity_dev=${encodeURIComponent(session.token)}`;
 
@@ -113,7 +120,8 @@ test("the redesigned customer profile supports verified mobile, optional name/em
     assert.equal(loaded.profile.phone, "+919934423623");
     assert.equal(loaded.profile.marketingConsent.source, "otp-login");
     assert.equal(loaded.continueShoppingUrl, "https://www.fashionpur.com/collections/sarees");
-    assert.equal(loaded.bag, null);
+    assert.equal(loaded.bag.itemCount, 1);
+    assert.equal(loaded.bag.items[0].title, "Dusty Pink Saree & Sequin Blouse");
 
     // Rejects invalid CSRF
     const badCsrf = new FormData();
