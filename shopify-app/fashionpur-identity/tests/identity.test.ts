@@ -67,6 +67,15 @@ test("provider error extraction handles MSG91 string, array, and nested data.err
   assert.equal(popup.extractProviderError(null), "MSG91 could not process this request.");
 });
 
+test("the customer profile page shows only verified mobile and logout", async () => {
+  const profile = await readFile(new URL("../app/routes/account.profile.tsx", import.meta.url), "utf8");
+  assert.match(profile, /Verified mobile:/);
+  assert.match(profile, /Log out/);
+  assert.doesNotMatch(profile, /type="email"/);
+  assert.doesNotMatch(profile, /name="email"/);
+  assert.doesNotMatch(profile, /name="name"/);
+});
+
 test("OTP routes return customer-safe errors without provider details", () => {
   assert.equal(shopperOtpError(new Error("MSG91 could not validate this OTP: authkey=secret")), "That code is incorrect or has expired. Request a new code.");
   assert.equal(shopperOtpError(new Error("database transaction failed")), "We couldn't complete your sign-in. Please try again.");
