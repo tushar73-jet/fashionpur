@@ -11,6 +11,8 @@
 .fashionpur-otp__label { display:block; margin:0 0 8px; font-size:13px; font-weight:700; }
 .fashionpur-otp__country, .fashionpur-otp__phone, .fashionpur-otp__code { box-sizing:border-box; width:100%; min-height:48px; margin:0 0 12px; border:1px solid #c9c1c4; border-radius:9px; padding:10px 12px; color:#292126; background:#fff; font:inherit; }
 .fashionpur-otp__country { margin-bottom:8px; }
+.fashionpur-otp__captcha { display:flex; justify-content:center; margin:0 0 12px; max-width:100%; overflow-x:auto; }
+.fashionpur-otp__captcha:empty { display:none; margin:0; }
 .fashionpur-otp__code { font-size:24px; font-weight:700; letter-spacing:.55em; text-align:center; }
 .fashionpur-otp__country:focus, .fashionpur-otp__phone:focus, .fashionpur-otp__code:focus { outline:2px solid #86183f; outline-offset:1px; }
 .fashionpur-otp__consent { display:flex; gap:9px; align-items:flex-start; margin:4px 0 14px; font-size:14px; line-height:1.35; }

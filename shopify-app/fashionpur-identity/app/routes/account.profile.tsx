@@ -1,17 +1,23 @@
 import { Form, redirect, useLoaderData } from "react-router";
-import { assertCsrf, destroyCustomerSession, noStoreHeaders, requireCustomerSession, sessionTokenFromRequest } from "../services/customer-session.server";
+import { destroyCustomerSession, noStoreHeaders, requireCustomerSession, sessionTokenFromRequest } from "../services/customer-session.server";
 import { getIdentityService } from "../services/identity-runtime.server";
+import { safeStorefrontReturnPath } from "../services/login-handoff.server";
 
 export async function loader({ request }: { request: Request }) {
-  const { identity, csrfToken } = await requireCustomerSession(request, getIdentityService());
+  const { identity } = await requireCustomerSession(request, getIdentityService());
+  const url = new URL(request.url);
+  const storefrontOrigin = process.env.STOREFRONT_ORIGIN;
+  const backUrl = storefrontOrigin
+    ? new URL(safeStorefrontReturnPath(url.searchParams.get("return_to")), storefrontOrigin).toString()
+    : null;
   const headers = noStoreHeaders();
   headers.set("content-type", "application/json");
-  return new Response(JSON.stringify({ identity, csrfToken }), { headers });
+  return new Response(JSON.stringify({ phone: identity.phone, backUrl }), { headers });
 }
 
 export async function action({ request }: { request: Request }) {
   const service = getIdentityService();
-  const session = await requireCustomerSession(request, service);
+  await requireCustomerSession(request, service);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   if (intent === "logout") {
@@ -20,38 +26,21 @@ export async function action({ request }: { request: Request }) {
     headers.append("Set-Cookie", destroyCustomerSession());
     return redirect("/account/login", { headers });
   }
-  assertCsrf(String(form.get("csrf") ?? ""), session.csrfToken);
-  if (intent === "profile") {
-    await service.updateProfile(session.identity.id, { name: String(form.get("name") ?? ""), email: String(form.get("email") ?? "") });
-  } else if (intent === "consent") {
-    await service.updateMarketingConsent(session.identity.id, form.get("marketingConsent") === "on");
-  } else {
-    throw new Response("Not found", { status: 404, headers: noStoreHeaders() });
-  }
-  return redirect("/account/profile", { headers: noStoreHeaders() });
+  throw new Response("Not found", { status: 404, headers: noStoreHeaders() });
 }
 
 export default function Profile() {
-  const { identity, csrfToken } = useLoaderData() as Awaited<ReturnType<typeof loader>> extends Response ? { identity: { phone: string; name: string | null; email: string | null; marketingConsent: unknown }; csrfToken: string } : never;
+  const { phone, backUrl } = useLoaderData() as { phone: string; backUrl: string | null };
   return (
     <main className="identity-shell">
       <section className="identity-card identity-profile" aria-labelledby="profile-title">
         <p className="identity-kicker">FASHIONPUR ACCOUNT</p>
         <h1 id="profile-title">Your profile</h1>
-        <p className="identity-verified">Verified mobile: {identity.phone}</p>
-        <Form method="post" className="identity-form">
-          <input type="hidden" name="intent" value="profile" /><input type="hidden" name="csrf" value={csrfToken} />
-          <label>Name<input name="name" defaultValue={identity.name ?? ""} autoComplete="name" /></label>
-          <label>Email<input name="email" type="email" defaultValue={identity.email ?? ""} autoComplete="email" /></label>
-          <button type="submit">Save profile</button>
-        </Form>
-        <Form method="post" className="identity-form identity-consent">
-          <input type="hidden" name="intent" value="consent" /><input type="hidden" name="csrf" value={csrfToken} />
-          <label className="identity-checkbox"><input name="marketingConsent" type="checkbox" defaultChecked={Boolean(identity.marketingConsent)} /> I want to receive Fashionpur offers on WhatsApp.</label>
-          <button type="submit">Save communication preference</button>
-        </Form>
-        <section className="identity-pending"><h2>Addresses, orders and tracking</h2><p>These connect after Shopify protected customer-data approval and the Phase 2 data migration. Razorpay Magic Checkout is not changed.</p></section>
-        <Form method="post"><input type="hidden" name="intent" value="logout" /><button className="identity-secondary" type="submit">Log out</button></Form>
+        <p className="identity-verified">Verified mobile: {phone}</p>
+        <div className="identity-form">
+          {backUrl ? <a className="identity-secondary" style={{ textAlign: "center", textDecoration: "none", display: "block" }} href={backUrl}>Continue shopping</a> : null}
+          <Form method="post"><input type="hidden" name="intent" value="logout" /><button style={{ width: "100%" }} type="submit">Log out</button></Form>
+        </div>
       </section>
     </main>
   );

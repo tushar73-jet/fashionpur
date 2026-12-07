@@ -1,6 +1,7 @@
 (() => {
   const DISMISS = "fashionpur_identity_popup_dismissed_until";
-  const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], .fp-mobile-nav a[href^='/account']";
+  const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], a[href='/account/login'], a[href^='/account/login?'], .fp-mobile-nav a[href^='/account']";
+  const CAPTCHA_CONTAINER_ID = "fashionpur-msg91-captcha";
   const host = document.querySelector("fashionpur-identity");
   const popupState = window.FashionpurIdentityPopupState;
   if (!host || !popupState) return;
@@ -10,7 +11,7 @@
   const delay = Number(host.dataset.delay || 3000);
   const otpLength = Number(host.dataset.otpLength || popupState.DEFAULT_OTP_LENGTH);
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
-  let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, resendUntil = 0, resendTimer, storefrontAuthenticated = false, otpState = "idle", opener;
+  let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, captchaDirty = false, resendUntil = 0, resendTimer, storefrontAuthenticated = false, otpState = "idle", opener;
   const cartClaimSecrets = new Map();
 
   const dismissalUntil = () => { try { return Number(localStorage.getItem(DISMISS) || 0); } catch { return 0; } };
@@ -57,7 +58,7 @@
   const modal = document.createElement("section");
   modal.className = "fashionpur-otp";
   modal.hidden = true;
-  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">Welcome to Fashionpur</h2><p class="fashionpur-otp__intro">Sign in or create your account</p><label class="fashionpur-otp__label" for="fashionpur-otp-phone">Mobile number</label><input class="fashionpur-otp__country" list="fashionpur-otp-countries" aria-label="Country or dialing code" autocomplete="off"><datalist id="fashionpur-otp-countries"><option data-code="IN" value="🇮🇳 India +91"><option data-code="US" value="🇺🇸 United States +1"><option data-code="CA" value="🇨🇦 Canada +1"><option data-code="GB" value="🇬🇧 United Kingdom +44"><option data-code="AE" value="🇦🇪 United Arab Emirates +971"><option data-code="SA" value="🇸🇦 Saudi Arabia +966"><option data-code="QA" value="🇶🇦 Qatar +974"><option data-code="KW" value="🇰🇼 Kuwait +965"><option data-code="BH" value="🇧🇭 Bahrain +973"><option data-code="OM" value="🇴🇲 Oman +968"><option data-code="DE" value="🇩🇪 Germany +49"><option data-code="FR" value="🇫🇷 France +33"><option data-code="IT" value="🇮🇹 Italy +39"><option data-code="ES" value="🇪🇸 Spain +34"><option data-code="NL" value="🇳🇱 Netherlands +31"><option data-code="BE" value="🇧🇪 Belgium +32"><option data-code="IE" value="🇮🇪 Ireland +353"><option data-code="SE" value="🇸🇪 Sweden +46"><option data-code="CH" value="🇨🇭 Switzerland +41"></datalist><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="Enter mobile number" inputmode="tel" autocomplete="tel"><div id="fashionpur-msg91-captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Receive offers and updates on WhatsApp <span>(optional)</span></label><p class="fashionpur-otp__terms">By continuing, you agree to our Terms and Privacy Policy.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">Continue securely</button><button class="fashionpur-otp__dismiss" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div>`;
+  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">Welcome to Fashionpur</h2><p class="fashionpur-otp__intro">Sign in or create your account</p><label class="fashionpur-otp__label" for="fashionpur-otp-phone">Mobile number</label><input class="fashionpur-otp__country" list="fashionpur-otp-countries" aria-label="Country or dialing code" autocomplete="off"><datalist id="fashionpur-otp-countries"><option data-code="IN" value="🇮🇳 India +91"><option data-code="US" value="🇺🇸 United States +1"><option data-code="CA" value="🇨🇦 Canada +1"><option data-code="GB" value="🇬🇧 United Kingdom +44"><option data-code="AE" value="🇦🇪 United Arab Emirates +971"><option data-code="SA" value="🇸🇦 Saudi Arabia +966"><option data-code="QA" value="🇶🇦 Qatar +974"><option data-code="KW" value="🇰🇼 Kuwait +965"><option data-code="BH" value="🇧🇭 Bahrain +973"><option data-code="OM" value="🇴🇲 Oman +968"><option data-code="DE" value="🇩🇪 Germany +49"><option data-code="FR" value="🇫🇷 France +33"><option data-code="IT" value="🇮🇹 Italy +39"><option data-code="ES" value="🇪🇸 Spain +34"><option data-code="NL" value="🇳🇱 Netherlands +31"><option data-code="BE" value="🇧🇪 Belgium +32"><option data-code="IE" value="🇮🇪 Ireland +353"><option data-code="SE" value="🇸🇪 Sweden +46"><option data-code="CH" value="🇨🇭 Switzerland +41"></datalist><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="Enter mobile number" inputmode="tel" autocomplete="tel"><div id="fashionpur-msg91-captcha" class="fashionpur-otp__captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Receive offers and updates on WhatsApp <span>(optional)</span></label><p class="fashionpur-otp__terms">By continuing, you agree to our Terms and Privacy Policy.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">Continue securely</button><button class="fashionpur-otp__dismiss" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div>`;
   document.body.append(modal);
 
   const button = modal.querySelector(".fashionpur-otp__continue");
@@ -107,9 +108,15 @@
     phoneInput.value = "";
     codeInput.value = "";
     consent.checked = reset.consent;
+    button.disabled = false;
     resend.hidden = true;
+    resend.disabled = false;
+    resend.textContent = "Resend OTP";
     error.textContent = reset.error || "";
     setStep(reset.stage);
+    if (widgetConfig && (captchaDirty || widgetInitializationError)) {
+      reinitWidget().catch(() => {});
+    }
   };
   const showPopup = (trigger = document.activeElement) => {
     if (!modal.hidden) return;
@@ -117,6 +124,7 @@
     resetPopup();
     modal.hidden = false;
     phoneInput.focus();
+    loadWidget().catch(() => {});
   };
   changeNumber.addEventListener("click", () => { resetPopup(); phoneInput.focus(); });
   codeInput.addEventListener("input", () => { codeInput.value = codeInput.value.replace(/\D/g, "").slice(0, otpLength); });
@@ -141,15 +149,10 @@
     method: "POST", credentials: "include", headers: { "content-type": "application/json", "x-fashionpur-attempt": attemptId() }, body: JSON.stringify(body),
   }).then(json);
   const getWidgetConfig = () => fetch(new URL("/account/api/otp/widget-config", accountUrl).toString(), { credentials: "include" }).then(json);
-  // MSG91's browser SDK returns provider errors under `data.errors` in some
-  // failure paths. Preserve its safe, shopper-facing message instead of
+  // MSG91's browser SDK returns provider errors under `data.errors` (often arrays)
+  // or `errors` arrays. Preserve its safe, shopper-facing message instead of
   // replacing it with an unhelpful generic error.
-  const callbackError = (reason) => {
-    const message = typeof reason === "string"
-      ? reason
-      : reason?.data?.errors || reason?.data?.message || reason?.message || reason?.error;
-    return new Error(typeof message === "string" && message.trim() ? message : "MSG91 could not process this request.");
-  };
+  const callbackError = (reason) => new Error(popupState.extractProviderError(reason));
   const asPromise = (call) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("verification service timed out")), 20000);
     const finish = (callback) => (value) => { clearTimeout(timer); callback(value); };
@@ -157,13 +160,29 @@
   });
   const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const widgetData = () => typeof window.getWidgetData === "function" ? window.getWidgetData() : null;
+  const captchaTypeOf = (data) => Number(data?.widgetMeta?.captcha_type ?? data?.widgetMeta?.captchaType ?? 0);
+  const needsInteractiveCaptcha = (data) => Boolean(data?.captchaValidations) && (captchaTypeOf(data) === 1 || captchaTypeOf(data) === 3);
+  const captchaIframeRendered = () => Boolean(document.getElementById(CAPTCHA_CONTAINER_ID)?.querySelector("iframe"));
   const waitForWidgetReady = async () => {
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      const data = widgetData();
-      if (data) return data;
+    let data = null;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      if (widgetInitializationError) throw new Error(widgetInitializationError);
+      data = widgetData();
+      if (data) break;
       await pause(100);
     }
-    throw new Error("MSG91 Widget is still initializing. Please try again.");
+    if (!data) throw new Error("MSG91 Widget is still initializing. Please try again.");
+    // MSG91 exposes widgetData before CaptchaManager finishes loading hCaptcha/reCAPTCHA.
+    // Waiting for the captcha iframe prevents sendOtp() firing with null captchaToken.
+    if (needsInteractiveCaptcha(data)) {
+      for (let attempt = 0; attempt < 80; attempt += 1) {
+        if (widgetInitializationError) throw new Error(widgetInitializationError);
+        if (captchaIframeRendered() && typeof window.isCaptchaVerified === "function") return data;
+        await pause(100);
+      }
+      throw new Error("Security check network load timed out. Please try again.");
+    }
+    return data;
   };
   // MSG91 returns its JWT at `access-token`; `message` is usually only a
   // shopper-facing success message and cannot be verified server-side.
@@ -179,53 +198,52 @@
     return candidates.find((candidate) => typeof candidate === "string" && /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(candidate)) || null;
   };
   const retryChannel = () => String(widgetData()?.widgetType?.value ?? widgetData()?.widgetType) === "2" ? "11" : null;
+  const initWidgetInstance = async (config) => {
+    if (!window.initSendOTP) throw new Error("MSG91 Widget did not initialize.");
+    widgetInitializationError = null;
+    captchaDirty = false;
+    document.getElementById(CAPTCHA_CONTAINER_ID)?.replaceChildren();
+    // The SDK requires a success callback during initialisation. Method
+    // callbacks below own the shopper-visible OTP state and errors.
+    window.initSendOTP({
+      widgetId: config.widgetId,
+      tokenAuth: config.tokenAuth,
+      exposeMethods: true,
+      captchaRenderId: CAPTCHA_CONTAINER_ID,
+      success: () => {},
+      failure: (item) => { widgetInitializationError = callbackError(item).message; },
+    });
+    if (!window.sendOtp || !window.verifyOtp || !window.retryOtp) throw new Error("MSG91 Widget is not ready. Please try again.");
+    return waitForWidgetReady();
+  };
   const loadWidget = async () => {
-    if (window.sendOtp && window.verifyOtp && window.retryOtp) return widgetConfig;
+    if (!widgetInitializationError && window.sendOtp && window.verifyOtp && window.retryOtp && widgetConfig && widgetData() && (!needsInteractiveCaptcha(widgetData()) || captchaIframeRendered())) {
+      return widgetData();
+    }
     if (widgetLoading) return widgetLoading;
     widgetLoading = (async () => {
-      widgetConfig = await getWidgetConfig();
-      await new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = "https://verify.msg91.com/otp-provider.js";
-        script.async = true;
-        script.onload = resolve;
-        script.onerror = () => reject(new Error("MSG91 could not load. Check your connection and try again."));
-        document.head.append(script);
-      });
-      if (!window.initSendOTP) throw new Error("MSG91 Widget did not initialize.");
-      // The SDK requires a success callback during initialisation. Method
-      // callbacks below own the shopper-visible OTP state and errors.
-      widgetInitializationError = null;
-      window.initSendOTP({
-        widgetId: widgetConfig.widgetId,
-        tokenAuth: widgetConfig.tokenAuth,
-        exposeMethods: true,
-        captchaRenderId: "fashionpur-msg91-captcha",
-        success: () => {},
-        failure: (item) => { widgetInitializationError = callbackError(item).message; },
-      });
-      if (!window.sendOtp || !window.verifyOtp || !window.retryOtp) throw new Error("MSG91 Widget is not ready. Please try again.");
-      await waitForWidgetReady();
-      return widgetConfig;
+      if (!widgetConfig) widgetConfig = await getWidgetConfig();
+      if (!window.initSendOTP) {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "https://verify.msg91.com/otp-provider.js";
+          script.async = true;
+          script.onload = resolve;
+          script.onerror = () => reject(new Error("MSG91 could not load. Check your connection and try again."));
+          document.head.append(script);
+        });
+      }
+      return initWidgetInstance(widgetConfig);
     })();
-    try { return await widgetLoading; } catch (item) { widgetLoading = null; throw item; }
+    try { return await widgetLoading; } finally { widgetLoading = null; }
   };
-  const sendWidgetOtp = async () => {
-    await loadWidget();
-    if (widgetInitializationError) throw new Error(widgetInitializationError);
-    const data = await asPromise((resolve, reject) => window.sendOtp(phone.slice(1), resolve, (item) => reject(callbackError(item))));
-    requestId = data?.message || data?.requestId || data?.reqId || null;
-    if (!requestId) throw new Error("MSG91 did not return an OTP request. Please try again.");
+  const reinitWidget = async () => {
+    if (!widgetConfig || !window.initSendOTP) return loadWidget();
+    if (widgetLoading) await widgetLoading.catch(() => null);
+    widgetLoading = initWidgetInstance(widgetConfig);
+    try { return await widgetLoading; } finally { widgetLoading = null; }
   };
-  const retryWidgetOtp = async () => {
-    await loadWidget();
-    const data = await asPromise((resolve, reject) => window.retryOtp(retryChannel(), resolve, (item) => reject(callbackError(item)), requestId));
-    requestId = data?.message || data?.requestId || data?.reqId || requestId;
-  };
-  const verifyWidgetOtp = async () => {
-    const data = await asPromise((resolve, reject) => window.verifyOtp(codeInput.value.trim(), resolve, (item) => reject(callbackError(item)), requestId));
-    const accessToken = extractAccessToken(data);
-    if (!accessToken) throw new Error("MSG91 did not return a verified login token. Please request a new code.");
+  const completeWidgetVerify = async (accessToken) => {
     const result = await api("/account/api/otp/widget-verify", {
       accessToken, consent: consent.checked, locale: navigator.language || null,
       cartToken: cart?.token, cartClaimSecret: cart?.token ? secretFor(cart.token) : null,
@@ -233,6 +251,41 @@
     });
     if (!result.handoffUrl) throw new Error("Fashionpur could not complete your secure sign-in. Please try again.");
     return result;
+  };
+  const sendWidgetOtp = async () => {
+    const readyData = await loadWidget();
+    if (widgetInitializationError) throw new Error(widgetInitializationError);
+    if (needsInteractiveCaptcha(readyData) && !window.isCaptchaVerified?.()) {
+      throw new Error("Please complete the security check above before continuing.");
+    }
+    captchaDirty = true;
+    try {
+      const data = await asPromise((resolve, reject) => window.sendOtp(phone.slice(1), resolve, (item) => reject(callbackError(item))));
+      const invisibleAccessToken = data?.invisibleVerified ? extractAccessToken(data) : null;
+      if (invisibleAccessToken) return { invisibleAccessToken };
+      requestId = data?.message || data?.data?.request_id || data?.requestId || data?.reqId || null;
+      if (!requestId) throw new Error("MSG91 did not return an OTP request. Please try again.");
+      return { invisibleAccessToken: null };
+    } catch (item) {
+      // MSG91's SDK resets hCaptcha inside its own catch block, but timeouts or
+      // stale tokens require reinitializing to guarantee a clean captchaToken.
+      if (/timed out|captcha/i.test(item?.message || "") && window.isCaptchaVerified?.()) {
+        reinitWidget().catch(() => {});
+      }
+      throw item;
+    }
+  };
+  const retryWidgetOtp = async () => {
+    await loadWidget();
+    const data = await asPromise((resolve, reject) => window.retryOtp(retryChannel(), resolve, (item) => reject(callbackError(item)), requestId));
+    if (data?.type === "error") throw callbackError(data);
+    requestId = data?.message || data?.requestId || data?.reqId || requestId;
+  };
+  const verifyWidgetOtp = async () => {
+    const data = await asPromise((resolve, reject) => window.verifyOtp(codeInput.value.trim(), resolve, (item) => reject(callbackError(item)), requestId));
+    const accessToken = extractAccessToken(data);
+    if (!accessToken) throw new Error("MSG91 did not return a verified login token. Please request a new code.");
+    return completeWidgetVerify(accessToken);
   };
 
   const resend = document.createElement("button");
@@ -287,7 +340,7 @@
 
   button.addEventListener("click", async () => {
     error.textContent = "";
-    if (otpState === "sending" || otpState === "resending" || otpState === "verifying") return;
+    if (otpState === "sending" || otpState === "resending" || otpState === "verifying" || otpState === "redirecting") return;
     if (!requestId) {
       const raw = phoneInput.value.trim();
       const selected = countryOption(countryInput.value);
@@ -305,7 +358,14 @@
       button.disabled = true;
       button.textContent = "Sending…";
       try {
-        await sendWidgetOtp();
+        const sendResult = await sendWidgetOtp();
+        if (sendResult.invisibleAccessToken) {
+          const result = await completeWidgetVerify(sendResult.invisibleAccessToken);
+          otpState = "redirecting";
+          clearInterval(resendTimer);
+          location.assign(result.handoffUrl);
+          return;
+        }
         otpState = "awaiting-code";
         destination.textContent = popupState.maskPhone(phone, dialingCode());
         setStep("code");
@@ -317,7 +377,7 @@
         button.textContent = "Continue securely";
       } finally {
         if (otpState === "sending") otpState = "idle";
-        button.disabled = false;
+        if (otpState !== "redirecting") button.disabled = false;
       }
       return;
     }
@@ -330,6 +390,7 @@
     button.textContent = "Verifying…";
     try {
       const result = await verifyWidgetOtp();
+      otpState = "redirecting";
       clearInterval(resendTimer);
       // This is a top-level visit to the dedicated account origin. It sets an
       // HttpOnly cookie there; no reusable session credential is exposed here.
@@ -338,8 +399,10 @@
       showError(item);
     } finally {
       if (otpState === "verifying") otpState = "awaiting-code";
-      button.disabled = false;
-      button.textContent = "Verify & continue";
+      if (otpState !== "redirecting") {
+        button.disabled = false;
+        button.textContent = "Verify & continue";
+      }
     }
   });
 

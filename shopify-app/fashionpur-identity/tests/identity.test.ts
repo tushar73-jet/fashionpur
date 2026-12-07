@@ -20,6 +20,7 @@ async function popupStateContract() {
   vm.runInNewContext(source, context);
   return context.FashionpurIdentityPopupState as {
     DEFAULT_OTP_LENGTH: number;
+    extractProviderError(reason: unknown, fallback?: string): string;
     isOtpCode(value: string, length?: number): boolean;
     maskPhone(phone: string, dialingCode: string): string;
     resetVerification(): { stage: string; requestId: null; phone: null; resendUntil: 0; consent: false; error: null };
@@ -49,7 +50,30 @@ test("changing a number discards the old OTP request and resend cooldown", async
 test("the popup contract never exposes raw provider errors to shoppers", async () => {
   const popup = await popupStateContract();
   assert.equal(popup.shopperError("OTP expired"), "That code is incorrect or has expired. Request a new code.");
+  assert.equal(popup.shopperError("Invalid Captcha Token."), "Security check failed or expired. Please complete the check again.");
+  assert.equal(popup.shopperError("Please complete the security check above before continuing."), "Please complete the security check above before continuing.");
+  assert.equal(popup.shopperError("verification service timed out"), "The request took too long. Check for a message before trying again.");
+  assert.equal(popup.shopperError("Retry limit reached"), "Too many code requests. Please wait a bit before trying again.");
+  assert.equal(popup.shopperError("Invalid AuthKey"), "Verification is temporarily unavailable. Please try again later.");
   assert.equal(popup.shopperError("MSG91 upstream 500 authkey=secret"), "We couldn't verify your number. Please try again.");
+});
+
+test("provider error extraction handles MSG91 string, array, and nested data.errors shapes", async () => {
+  const popup = await popupStateContract();
+  assert.equal(popup.extractProviderError("Invalid Captcha Token."), "Invalid Captcha Token.");
+  assert.equal(popup.extractProviderError(["Invalid OTP"]), "Invalid OTP");
+  assert.equal(popup.extractProviderError({ data: { errors: ["Retry limit reached"] } }), "Retry limit reached");
+  assert.equal(popup.extractProviderError({ data: { message: "OTP expired" } }), "OTP expired");
+  assert.equal(popup.extractProviderError(null), "MSG91 could not process this request.");
+});
+
+test("the customer profile page shows only verified mobile and logout", async () => {
+  const profile = await readFile(new URL("../app/routes/account.profile.tsx", import.meta.url), "utf8");
+  assert.match(profile, /Verified mobile:/);
+  assert.match(profile, /Log out/);
+  assert.doesNotMatch(profile, /type="email"/);
+  assert.doesNotMatch(profile, /name="email"/);
+  assert.doesNotMatch(profile, /name="name"/);
 });
 
 test("OTP routes return customer-safe errors without provider details", () => {
@@ -80,6 +104,9 @@ test("the storefront extension owns Dawn desktop and mobile account links", asyn
   assert.match(script, /account\/api\/otp\/widget-verify/);
   assert.match(script, /success: \(\) => \{\}/);
   assert.match(script, /failure: \(item\) => \{ widgetInitializationError/);
+  assert.match(script, /needsInteractiveCaptcha/);
+  assert.match(script, /isCaptchaVerified/);
+  assert.match(script, /reinitWidget/);
   assert.match(script, /event\.target instanceof Element/);
   assert.match(script, /if \(!modal\.hidden\) return;/);
   assert.match(script, /cartClaimSecrets/);
