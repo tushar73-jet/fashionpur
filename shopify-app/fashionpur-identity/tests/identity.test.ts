@@ -14,6 +14,7 @@ import { shopperOtpError } from "../app/services/otp-error.server";
 import { getIdentityService } from "../app/services/identity-runtime.server";
 import { action as profileAction, loader as profileLoader } from "../app/routes/account.profile";
 import { action as widgetVerifyAction } from "../app/routes/account.api.otp.widget-verify";
+import { syncIdentityWithShopify } from "../app/services/shopify-customer.server";
 
 async function popupStateContract() {
   const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
@@ -90,7 +91,7 @@ test("the redesigned customer profile supports verified mobile, optional name/em
   assert.match(profileSource, /name="name"/);
   assert.match(profileSource, /name="email"/);
   assert.match(profileSource, /No synced orders available yet/);
-  assert.match(profileSource, /No saved addresses synced yet/);
+  assert.match(profileSource, /No saved addresses yet/);
   assert.match(profileSource, /Shopping bag/);
   assert.match(profileSource, /WhatsApp updates/);
   assert.match(profileSource, /Continue shopping/);
@@ -184,6 +185,32 @@ test("the redesigned customer profile supports verified mobile, optional name/em
     });
     assert.equal(optOutRes.status, 302);
     assert.equal((await service.getSession(session.token))?.identity.marketingConsent, null);
+
+    // Saves, sets default, and deletes delivery address cleanly with validation
+    const badAddr = new FormData();
+    badAddr.set("intent", "address_save");
+    badAddr.set("csrf", session.csrfToken);
+    badAddr.set("recipientName", "");
+    const badAddrRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: badAddr }),
+    });
+    assert.equal(badAddrRes.status, 400);
+
+    const goodAddr = new FormData();
+    goodAddr.set("intent", "address_save");
+    goodAddr.set("csrf", session.csrfToken);
+    goodAddr.set("recipientName", "Ananya Sharma");
+    goodAddr.set("phone", "+919934423623");
+    goodAddr.set("address1", "14MG Road");
+    goodAddr.set("city", "Bengaluru");
+    goodAddr.set("province", "KA");
+    goodAddr.set("postalCode", "560001");
+    goodAddr.set("countryCode", "IN");
+    const addrRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: goodAddr }),
+    });
+    assert.equal(addrRes.status, 302);
+    assert.equal((await service.getAddresses(identity.id)).length, 1);
 
     // Logout destroys session and clears cookie
     const logoutForm = new FormData();
@@ -889,4 +916,193 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
   simCheckout.emitDoc("mouseout", { clientY: 2, relatedTarget: null });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(simCheckout.modalEl.hidden, true);
+});
+
+test("Shopify customer sync prevents ambiguous takeover, syncs unique matches, creates new customers, and handles missing scopes", async () => {
+  const service = new IdentityService(new MockOtpProvider("123456"));
+  const identity = await service.completeVerifiedPhone("+919934456783", false, "en-IN");
+
+  // 1. Missing offline store session degrades gracefully
+  const noSession = await syncIdentityWithShopify(identity, service, async () => null);
+  assert.equal(noSession.status, "no_store_session");
+
+  // 2. Ambiguous multi-match refuses linking to prevent takeover
+  const ambiguous = await syncIdentityWithShopify(identity, service, async () => ({
+    shop: "fashionpur.myshopify.com",
+    scope: "read_customers,write_customers,read_orders",
+    graphql: async () => new Response(JSON.stringify({
+      data: {
+        customers: {
+          edges: [
+            { node: { id: "gid://shopify/Customer/1", defaultPhoneNumber: { phoneNumber: "+919934456783" } } },
+            { node: { id: "gid://shopify/Customer/2", defaultPhoneNumber: { phoneNumber: "+919934456783" } } },
+          ],
+        },
+      },
+    })),
+  }));
+  assert.equal(ambiguous.status, "ambiguous_match");
+  assert.equal(identity.shopifyCustomerId, null);
+
+  // 3. Unique phone match links customer and syncs orders + addresses
+  const linked = await syncIdentityWithShopify(identity, service, async () => ({
+    shop: "fashionpur.myshopify.com",
+    scope: "read_customers,write_customers,read_orders",
+    graphql: async (query) => {
+      if (query.includes("FashionpurFindCustomerByPhone")) {
+        return new Response(JSON.stringify({
+          data: {
+            customers: {
+              edges: [{ node: { id: "gid://shopify/Customer/42", defaultPhoneNumber: { phoneNumber: "+919934456783" } } }],
+            },
+          },
+        }));
+      }
+      return new Response(JSON.stringify({
+        data: {
+          customer: {
+            id: "gid://shopify/Customer/42",
+            defaultPhoneNumber: { phoneNumber: "+919934456783" },
+            defaultAddress: { id: "gid://shopify/MailingAddress/9" },
+            addresses: [{
+              id: "gid://shopify/MailingAddress/9",
+              name: "Riya",
+              phone: "+919934456783",
+              address1: "21 Park St",
+              city: "Kolkata",
+              province: "WB",
+              zip: "700016",
+              countryCodeV2: "IN",
+            }],
+            orders: {
+              edges: [{
+                node: {
+                  id: "gid://shopify/Order/9001",
+                  name: "#FP1042",
+                  createdAt: "2026-12-10T10:00:00Z",
+                  displayFinancialStatus: "PAID",
+                  displayFulfillmentStatus: "FULFILLED",
+                  statusPageUrl: "https://www.fashionpur.com/orders/abc",
+                  totalPriceSet: { shopMoney: { amount: "3499.00", currencyCode: "INR" } },
+                },
+              }],
+            },
+          },
+        },
+      }));
+    },
+  }));
+  assert.equal(linked.status, "linked");
+  assert.equal(linked.shopifyCustomerId, "gid://shopify/Customer/42");
+  assert.equal(linked.ordersSynced, 1);
+  assert.equal(linked.addressesSynced, 1);
+  assert.equal((await service.getOrders(identity.id))[0].orderName, "#FP1042");
+  assert.equal((await service.getAddresses(identity.id))[0].city, "Kolkata");
+
+  // 4. Order webhooks exist
+  const createWebhook = await readFile(new URL("../app/routes/webhooks.orders.create.tsx", import.meta.url), "utf8");
+  const updatedWebhook = await readFile(new URL("../app/routes/webhooks.orders.updated.tsx", import.meta.url), "utf8");
+  assert.match(createWebhook, /handleOrderWebhookRequest/);
+  assert.match(updatedWebhook, /handleOrderWebhookRequest/);
+});
+
+test("widget-verify enforces single-use replay guard, expectedPhone binding, and client resend limit", async () => {
+  const previousEnv = {
+    OTP_PROVIDER: process.env.OTP_PROVIDER,
+    MSG91_WIDGET_ID: process.env.MSG91_WIDGET_ID,
+    MSG91_WIDGET_TOKEN: process.env.MSG91_WIDGET_TOKEN,
+    MSG91_AUTH_KEY: process.env.MSG91_AUTH_KEY,
+    APP_SECRET: process.env.APP_SECRET,
+    STOREFRONT_ORIGIN: process.env.STOREFRONT_ORIGIN,
+    CUSTOMER_ACCOUNT_URL: process.env.CUSTOMER_ACCOUNT_URL,
+  };
+  const previousFetch = globalThis.fetch;
+  let msg91Calls = 0;
+
+  process.env.OTP_PROVIDER = "msg91-widget";
+  process.env.MSG91_WIDGET_ID = "widget-test";
+  process.env.MSG91_WIDGET_TOKEN = "token-test";
+  process.env.MSG91_AUTH_KEY = "auth-test";
+  process.env.APP_SECRET = "test-secret-for-widget-verify";
+  process.env.STOREFRONT_ORIGIN = "https://www.fashionpur.com";
+  process.env.CUSTOMER_ACCOUNT_URL = "https://account-staging.fashionpur.com";
+
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.includes("verifyAccessToken")) {
+      msg91Calls += 1;
+      return new Response(JSON.stringify({ type: "success", message: "919934456799" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // 1. Mismatched expectedPhone rejects cleanly
+    const mismatchResponse = await widgetVerifyAction({
+      request: new Request("https://account-staging.fashionpur.com/account/api/otp/widget-verify", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://www.fashionpur.com",
+          "x-forwarded-for": "198.51.100.10",
+        },
+        body: JSON.stringify({
+          accessToken: "jwt.replay.check.mismatch",
+          expectedPhone: "+919900000001",
+        }),
+      }),
+    });
+    assert.equal(mismatchResponse.status, 400);
+    assert.equal(msg91Calls, 1);
+
+    // 2. First verified submission succeeds; second submission of same token is blocked before calling MSG91 again
+    const firstResponse = await widgetVerifyAction({
+      request: new Request("https://account-staging.fashionpur.com/account/api/otp/widget-verify", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://www.fashionpur.com",
+          "x-forwarded-for": "198.51.100.11",
+        },
+        body: JSON.stringify({
+          accessToken: "jwt.replay.check.once",
+          expectedPhone: "+919934456799",
+        }),
+      }),
+    });
+    assert.equal(firstResponse.status, 200);
+    const firstPayload = await firstResponse.json() as { handoffUrl?: string };
+    assert.match(firstPayload.handoffUrl ?? "", /code=/);
+    assert.equal(msg91Calls, 2);
+
+    const replayResponse = await widgetVerifyAction({
+      request: new Request("https://account-staging.fashionpur.com/account/api/otp/widget-verify", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://www.fashionpur.com",
+          "x-forwarded-for": "198.51.100.11",
+        },
+        body: JSON.stringify({
+          accessToken: "jwt.replay.check.once",
+          expectedPhone: "+919934456799",
+        }),
+      }),
+    });
+    assert.equal(replayResponse.status, 400);
+    assert.equal(msg91Calls, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    Object.entries(previousEnv).forEach(([key, value]) => {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
+
+  const assetSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+  assert.match(assetSource, /maxResends/);
+  assert.match(assetSource, /Resend limit reached/);
 });

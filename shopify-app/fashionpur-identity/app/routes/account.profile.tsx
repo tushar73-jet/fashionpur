@@ -2,6 +2,7 @@ import { Form, redirect, useActionData, useLoaderData, useNavigation } from "rea
 import { assertCsrf, destroyCustomerSession, noStoreHeaders, requireCustomerSession, sessionTokenFromRequest } from "../services/customer-session.server";
 import { getIdentityService } from "../services/identity-runtime.server";
 import { safeStorefrontReturnPath } from "../services/login-handoff.server";
+import { syncAddressToShopify, syncIdentityWithShopify, type ShopifySyncStatus } from "../services/shopify-customer.server";
 
 type ProfileBagItem = {
   title: string;
@@ -10,6 +11,33 @@ type ProfileBagItem = {
   imageUrl: string | null;
 };
 
+type ProfileOrderItem = {
+  id: string;
+  orderName: string;
+  financialStatus: string | null;
+  fulfillmentStatus: string | null;
+  trackingUrl: string | null;
+  totalAmount: number | null;
+  currencyCode: string | null;
+  orderedAt: string;
+};
+
+type ProfileAddressItem = {
+  id: string;
+  shopifyAddressId: string | null;
+  recipientName: string;
+  phone: string | null;
+  address1: string;
+  address2: string | null;
+  city: string;
+  province: string | null;
+  postalCode: string;
+  countryCode: string;
+  isDefault: boolean;
+};
+
+type SavedNotice = "profile" | "consent" | "address_saved" | "address_deleted" | "address_default";
+
 type ProfileLoaderData = {
   profile: {
     phone: string;
@@ -17,6 +45,7 @@ type ProfileLoaderData = {
     verifiedAt: string;
     name: string | null;
     email: string | null;
+    shopifyLinked: boolean;
     marketingConsent: {
       optedInAt: string;
       source: "otp-login" | "cart-exit-popup" | "profile";
@@ -30,16 +59,19 @@ type ProfileLoaderData = {
     lastActivityAt: string;
     items: ProfileBagItem[];
   } | null;
+  orders: ProfileOrderItem[];
+  addresses: ProfileAddressItem[];
+  shopifySyncStatus: ShopifySyncStatus;
   csrfToken: string;
   returnPath: string;
   continueShoppingUrl: string;
   storefrontOrigin: string;
-  saved: "profile" | "consent" | null;
+  saved: SavedNotice | null;
 };
 
 type ProfileActionData = {
   error: string;
-  section: "profile" | "consent" | "logout";
+  section: "profile" | "consent" | "address" | "logout";
   submittedName?: string;
   submittedEmail?: string;
 };
@@ -91,23 +123,48 @@ function formatDate(iso: string): string {
   return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" }).format(date);
 }
 
-function profileRedirectPath(returnPath: string, saved: "profile" | "consent") {
+function profileRedirectPath(returnPath: string, saved: SavedNotice) {
   const params = new URLSearchParams();
   if (returnPath !== "/") params.set("return_to", returnPath);
   params.set("saved", saved);
   return `/account/profile?${params.toString()}`;
 }
 
+function parseSavedNotice(value: string | null): SavedNotice | null {
+  const allowed: SavedNotice[] = ["profile", "consent", "address_saved", "address_deleted", "address_default"];
+  return value && allowed.includes(value as SavedNotice) ? value as SavedNotice : null;
+}
+
+function syncStatusLabel(status: ShopifySyncStatus): string {
+  if (status === "linked") return "Synced with Shopify";
+  if (status === "missing_scopes") return "Access pending";
+  if (status === "no_store_session") return "Store auth pending";
+  if (status === "ambiguous_match") return "Manual review";
+  return "Sync unavailable";
+}
+
 export async function loader({ request }: { request: Request }) {
   const service = getIdentityService();
   const { identity, csrfToken } = await requireCustomerSession(request, service);
-  const bag = await service.getActiveBag(identity.id);
+
+  const syncResult = await Promise.race([
+    syncIdentityWithShopify(identity, service),
+    new Promise<{ status: ShopifySyncStatus; shopifyCustomerId: string | null; ordersSynced: number; addressesSynced: number }>((resolve) =>
+      setTimeout(() => resolve({ status: identity.shopifyCustomerId ? "linked" : "error", shopifyCustomerId: identity.shopifyCustomerId, ordersSynced: 0, addressesSynced: 0 }), 2500),
+    ),
+  ]);
+
+  const [bag, orders, addresses] = await Promise.all([
+    service.getActiveBag(identity.id),
+    service.getOrders(identity.id),
+    service.getAddresses(identity.id),
+  ]);
+
   const url = new URL(request.url);
   const returnPath = safeStorefrontReturnPath(url.searchParams.get("return_to"));
   const storefrontOrigin = safeStorefrontOrigin();
   const continueShoppingUrl = new URL(returnPath, storefrontOrigin).toString();
-  const savedParam = url.searchParams.get("saved");
-  const saved = savedParam === "profile" || savedParam === "consent" ? savedParam : null;
+  const saved = parseSavedNotice(url.searchParams.get("saved"));
 
   const payload: ProfileLoaderData = {
     profile: {
@@ -116,6 +173,7 @@ export async function loader({ request }: { request: Request }) {
       verifiedAt: identity.verifiedAt.toISOString(),
       name: identity.name,
       email: identity.email,
+      shopifyLinked: Boolean(syncResult.shopifyCustomerId ?? identity.shopifyCustomerId),
       marketingConsent: identity.marketingConsent
         ? {
             optedInAt: identity.marketingConsent.optedInAt.toISOString(),
@@ -131,11 +189,23 @@ export async function loader({ request }: { request: Request }) {
           itemCount: bag.itemCount,
           lastActivityAt: bag.lastActivityAt.toISOString(),
           items: bag.items.map((item) => ({
-          ...item,
-          title: decodeHtmlEntities(item.title),
-        })),
+            ...item,
+            title: decodeHtmlEntities(item.title),
+          })),
         }
       : null,
+    orders: orders.map((order) => ({
+      id: order.id,
+      orderName: order.orderName,
+      financialStatus: order.financialStatus,
+      fulfillmentStatus: order.fulfillmentStatus,
+      trackingUrl: order.trackingUrl,
+      totalAmount: order.totalAmount,
+      currencyCode: order.currencyCode,
+      orderedAt: order.orderedAt.toISOString(),
+    })),
+    addresses,
+    shopifySyncStatus: syncResult.status,
     csrfToken,
     returnPath,
     continueShoppingUrl,
@@ -189,6 +259,50 @@ export async function action({ request }: { request: Request }) {
     return redirect(profileRedirectPath(returnPath, "consent"), { headers: noStoreHeaders() });
   }
 
+  if (intent === "address_save") {
+    try {
+      const savedAddress = await service.saveAddress(session.identity.id, {
+        recipientName: String(form.get("recipientName") ?? ""),
+        phone: String(form.get("phone") ?? ""),
+        address1: String(form.get("address1") ?? ""),
+        address2: String(form.get("address2") ?? ""),
+        city: String(form.get("city") ?? ""),
+        province: String(form.get("province") ?? ""),
+        postalCode: String(form.get("postalCode") ?? ""),
+        countryCode: String(form.get("countryCode") ?? "IN"),
+        isDefault: form.get("isDefault") === "on",
+      });
+      await syncAddressToShopify(session.identity, savedAddress, "upsert").catch(() => null);
+      return redirect(profileRedirectPath(returnPath, "address_saved"), { headers: noStoreHeaders() });
+    } catch (error) {
+      const headers = noStoreHeaders();
+      headers.set("content-type", "application/json");
+      return new Response(
+        JSON.stringify({
+          error: error instanceof Error ? error.message : "Could not save address.",
+          section: "address",
+        } satisfies ProfileActionData),
+        { status: 400, headers },
+      );
+    }
+  }
+
+  if (intent === "address_delete") {
+    const addressId = String(form.get("addressId") ?? "");
+    const existing = (await service.getAddresses(session.identity.id)).find((item) => item.id === addressId);
+    await service.deleteAddress(session.identity.id, addressId);
+    if (existing) await syncAddressToShopify(session.identity, existing, "delete").catch(() => null);
+    return redirect(profileRedirectPath(returnPath, "address_deleted"), { headers: noStoreHeaders() });
+  }
+
+  if (intent === "address_default") {
+    const addressId = String(form.get("addressId") ?? "");
+    await service.setDefaultAddress(session.identity.id, addressId);
+    const updated = (await service.getAddresses(session.identity.id)).find((item) => item.id === addressId);
+    if (updated) await syncAddressToShopify(session.identity, updated, "default").catch(() => null);
+    return redirect(profileRedirectPath(returnPath, "address_default"), { headers: noStoreHeaders() });
+  }
+
   throw new Response("Not found", { status: 404, headers: noStoreHeaders() });
 }
 
@@ -198,7 +312,7 @@ export default function Profile() {
   const navigation = useNavigation();
   const activeIntent = navigation.state !== "idle" ? String(navigation.formData?.get("intent") ?? "") : "";
 
-  const { profile, bag, csrfToken, returnPath, continueShoppingUrl, storefrontOrigin, saved } = data;
+  const { profile, bag, orders, addresses, shopifySyncStatus, csrfToken, returnPath, continueShoppingUrl, storefrontOrigin, saved } = data;
   const bagHref = new URL("/cart", storefrontOrigin).toString();
   const contactHref = new URL("/pages/contact-us", storefrontOrigin).toString();
   const faqHref = new URL("/pages/frequently-asked-questions-faqs", storefrontOrigin).toString();
@@ -242,7 +356,7 @@ export default function Profile() {
             <p className="fp-kicker">VERIFIED IDENTITY</p>
             <h1 id="profile-title" className="fp-hero__title">{greeting}</h1>
             <p className="fp-hero__subtitle">
-              Manage your contact details, communication preferences, and saved shopping bag in one place.
+              Manage your contact details, delivery addresses, saved bag, and WhatsApp preferences in one place.
             </p>
           </div>
           <div className="fp-hero__badge-wrap">
@@ -311,7 +425,7 @@ export default function Profile() {
                 </div>
 
                 <div className="fp-form__footer">
-                  <p className="fp-muted">Saved only to your Fashionpur Identity profile. Leave blank anytime to clear.</p>
+                  <p className="fp-muted">Saved to your Fashionpur Identity profile. Leave blank anytime to clear.</p>
                   <button className="fp-btn fp-btn--primary" type="submit" disabled={activeIntent === "profile"}>
                     {activeIntent === "profile" ? "Saving…" : "Save details"}
                   </button>
@@ -325,20 +439,49 @@ export default function Profile() {
                   <p className="fp-card__eyebrow">PURCHASES</p>
                   <h2 id="orders-heading">Orders &amp; tracking</h2>
                 </div>
-                <span className="fp-chip fp-chip--muted">Sync pending</span>
+                <span className={`fp-chip ${shopifySyncStatus === "linked" ? "" : "fp-chip--muted"}`}>
+                  {orders.length > 0 ? `${orders.length} ${orders.length === 1 ? "order" : "orders"}` : syncStatusLabel(shopifySyncStatus)}
+                </span>
               </div>
-              <div className="fp-empty">
-                <p className="fp-empty__title">No synced orders available yet</p>
-                <p className="fp-empty__body">
-                  Signing in with OTP verifies your mobile number for Fashionpur Identity, which does not automatically
-                  create a Shopify customer session. Order history and shipment tracking will appear here once Shopify
-                  protected customer-data approval, order webhooks, and Shopify customer linkage are enabled. Razorpay
-                  Magic Checkout remains unchanged.
-                </p>
-                <div className="fp-empty__actions">
-                  <a className="fp-link" href={contactHref}>Need help with an existing order? Contact Fashionpur Care →</a>
+
+              {orders.length > 0 ? (
+                <ul className="fp-order-list">
+                  {orders.map((order) => {
+                    const orderTotal = formatMoney(order.totalAmount, order.currencyCode);
+                    const safeTrack = order.trackingUrl && order.trackingUrl.startsWith("https://") ? order.trackingUrl : null;
+                    return (
+                      <li key={order.id} className="fp-order-item">
+                        <div className="fp-order-item__top">
+                          <div>
+                            <p className="fp-order-item__name">{order.orderName}</p>
+                            <p className="fp-muted">Placed on {formatDate(order.orderedAt)}</p>
+                          </div>
+                          {orderTotal ? <span className="fp-order-item__total">{orderTotal}</span> : null}
+                        </div>
+                        <div className="fp-order-item__meta">
+                          {order.financialStatus ? <span className="fp-chip fp-chip--muted">{order.financialStatus.replace(/_/g, " ")}</span> : null}
+                          {order.fulfillmentStatus ? <span className="fp-chip">{order.fulfillmentStatus.replace(/_/g, " ")}</span> : null}
+                          {safeTrack ? <a className="fp-link" href={safeTrack} target="_blank" rel="noreferrer">Track order →</a> : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="fp-empty">
+                  <p className="fp-empty__title">No synced orders available yet</p>
+                  <p className="fp-empty__body">
+                    {shopifySyncStatus === "linked"
+                      ? "Your verified mobile number is linked to your Fashionpur customer record, and no orders were found for this number yet."
+                      : shopifySyncStatus === "missing_scopes"
+                        ? "Shopify order history requires protected customer-data / read_orders approval before orders can sync automatically. Razorpay Magic Checkout remains unchanged."
+                        : "Signing in with OTP verifies your mobile number for Fashionpur Identity (separate from native Shopify checkout sessions). Orders will sync here once store authorization and protected customer-data access are active."}
+                  </p>
+                  <div className="fp-empty__actions">
+                    <a className="fp-link" href={contactHref}>Need help with an existing order? Contact Fashionpur Care →</a>
+                  </div>
                 </div>
-              </div>
+              )}
             </section>
 
             <section className="fp-card" aria-labelledby="addresses-heading">
@@ -347,15 +490,118 @@ export default function Profile() {
                   <p className="fp-card__eyebrow">DELIVERY</p>
                   <h2 id="addresses-heading">Saved addresses</h2>
                 </div>
-                <span className="fp-chip fp-chip--muted">Sync pending</span>
+                <span className={`fp-chip ${profile.shopifyLinked ? "" : "fp-chip--muted"}`}>
+                  {addresses.length > 0 ? `${addresses.length} saved` : profile.shopifyLinked ? "None saved" : "Identity only"}
+                </span>
               </div>
-              <div className="fp-empty">
-                <p className="fp-empty__title">No saved addresses synced yet</p>
-                <p className="fp-empty__body">
-                  Saved delivery addresses will appear here after Shopify customer linkage and address sync are authorized.
-                  You can enter or confirm your delivery address directly during checkout.
-                </p>
-              </div>
+
+              {saved === "address_saved" ? <p className="fp-alert fp-alert--success" role="status">Delivery address saved.</p> : null}
+              {saved === "address_deleted" ? <p className="fp-alert fp-alert--success" role="status">Address removed.</p> : null}
+              {saved === "address_default" ? <p className="fp-alert fp-alert--success" role="status">Default address updated.</p> : null}
+              {actionData?.section === "address" && actionData.error ? (
+                <p className="fp-alert fp-alert--error" role="alert">{actionData.error}</p>
+              ) : null}
+
+              {addresses.length > 0 ? (
+                <ul className="fp-address-list">
+                  {addresses.map((addr) => (
+                    <li key={addr.id} className="fp-address-item">
+                      <div className="fp-address-item__head">
+                        <strong>{addr.recipientName}</strong>
+                        {addr.isDefault ? <span className="fp-chip">Default</span> : null}
+                      </div>
+                      <p className="fp-address-item__lines">
+                        {addr.address1}{addr.address2 ? `, ${addr.address2}` : ""}<br />
+                        {addr.city}{addr.province ? `, ${addr.province}` : ""} {addr.postalCode}, {addr.countryCode}
+                        {addr.phone ? <><br />{addr.phone}</> : null}
+                      </p>
+                      <div className="fp-address-item__actions">
+                        {!addr.isDefault ? (
+                          <Form method="post">
+                            <input type="hidden" name="intent" value="address_default" />
+                            <input type="hidden" name="csrf" value={csrfToken} />
+                            <input type="hidden" name="returnPath" value={returnPath} />
+                            <input type="hidden" name="addressId" value={addr.id} />
+                            <button className="fp-link-btn" type="submit">Set as default</button>
+                          </Form>
+                        ) : null}
+                        <Form method="post">
+                          <input type="hidden" name="intent" value="address_delete" />
+                          <input type="hidden" name="csrf" value={csrfToken} />
+                          <input type="hidden" name="returnPath" value={returnPath} />
+                          <input type="hidden" name="addressId" value={addr.id} />
+                          <button className="fp-link-btn fp-link-btn--danger" type="submit">Remove</button>
+                        </Form>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="fp-empty fp-empty--compact">
+                  <p className="fp-empty__title">No saved addresses yet</p>
+                  <p className="fp-empty__body">
+                    {profile.shopifyLinked
+                      ? "Add a delivery address below to save it to your Fashionpur and Shopify customer profile."
+                      : "Save your preferred delivery address below. Shopify customer sync activates automatically once store authorization and customer scopes are approved."}
+                  </p>
+                </div>
+              )}
+
+              <details className="fp-address-toggle">
+                <summary className="fp-link">+ Add a delivery address</summary>
+                <Form method="post" className="fp-form fp-address-form">
+                  <input type="hidden" name="intent" value="address_save" />
+                  <input type="hidden" name="csrf" value={csrfToken} />
+                  <input type="hidden" name="returnPath" value={returnPath} />
+                  <div className="fp-form__row">
+                    <label className="fp-field">
+                      <span className="fp-field-label">Recipient name</span>
+                      <input name="recipientName" type="text" required maxLength={120} placeholder="Full name" />
+                    </label>
+                    <label className="fp-field">
+                      <span className="fp-field-label">Delivery phone <span className="fp-optional">(optional)</span></span>
+                      <input name="phone" type="tel" placeholder="+91 9876543210" />
+                    </label>
+                  </div>
+                  <label className="fp-field">
+                    <span className="fp-field-label">Address line 1</span>
+                    <input name="address1" type="text" required maxLength={200} placeholder="House no., building, street" />
+                  </label>
+                  <label className="fp-field">
+                    <span className="fp-field-label">Address line 2 <span className="fp-optional">(optional)</span></span>
+                    <input name="address2" type="text" maxLength={200} placeholder="Landmark, locality" />
+                  </label>
+                  <div className="fp-form__row">
+                    <label className="fp-field">
+                      <span className="fp-field-label">City</span>
+                      <input name="city" type="text" required maxLength={100} />
+                    </label>
+                    <label className="fp-field">
+                      <span className="fp-field-label">State / Province</span>
+                      <input name="province" type="text" maxLength={100} placeholder="e.g. DL, MH, UP" />
+                    </label>
+                  </div>
+                  <div className="fp-form__row">
+                    <label className="fp-field">
+                      <span className="fp-field-label">Postal / PIN code</span>
+                      <input name="postalCode" type="text" required maxLength={20} />
+                    </label>
+                    <label className="fp-field">
+                      <span className="fp-field-label">Country code</span>
+                      <input name="countryCode" type="text" required maxLength={2} defaultValue={profile.countryCode || "IN"} />
+                    </label>
+                  </div>
+                  <div className="fp-consent-box">
+                    <input id="fp-address-default" name="isDefault" type="checkbox" defaultChecked={addresses.length === 0} />
+                    <label htmlFor="fp-address-default">
+                      Set as default delivery address
+                    </label>
+                  </div>
+                  <button className="fp-btn fp-btn--secondary" type="submit" disabled={activeIntent === "address_save"}>
+                    {activeIntent === "address_save" ? "Saving address…" : "Save address"}
+                  </button>
+                </Form>
+              </details>
             </section>
           </div>
 

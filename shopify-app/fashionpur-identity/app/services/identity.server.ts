@@ -26,6 +26,45 @@ export type CustomerBagSummary = {
   items: CustomerBagLine[];
 };
 
+export type CustomerOrderSummary = {
+  id: string;
+  shopifyOrderId: string;
+  orderName: string;
+  financialStatus: string | null;
+  fulfillmentStatus: string | null;
+  trackingUrl: string | null;
+  totalAmount: number | null;
+  currencyCode: string | null;
+  orderedAt: Date;
+};
+
+export type CustomerAddressRecord = {
+  id: string;
+  shopifyAddressId: string | null;
+  recipientName: string;
+  phone: string | null;
+  address1: string;
+  address2: string | null;
+  city: string;
+  province: string | null;
+  postalCode: string;
+  countryCode: string;
+  isDefault: boolean;
+};
+
+export type CustomerAddressInput = {
+  id?: string | null;
+  recipientName: string;
+  phone?: string | null;
+  address1: string;
+  address2?: string | null;
+  city: string;
+  province?: string | null;
+  postalCode: string;
+  countryCode: string;
+  isDefault?: boolean;
+};
+
 export type CustomerIdentity = {
   id: string;
   phone: string;
@@ -34,6 +73,7 @@ export type CustomerIdentity = {
   locale: string | null;
   name: string | null;
   email: string | null;
+  shopifyCustomerId: string | null;
   verifiedAt: Date;
   marketingConsent: ConsentEvidence | null;
 };
@@ -51,6 +91,14 @@ export interface IdentityGateway {
   updateMarketingConsent(identityId: string, optedIn: boolean): Promise<CustomerIdentity>;
   claimCart(identityId: string, cartToken: string | null, claimSecret: string | null): Promise<void>;
   getActiveBag(identityId: string): Promise<CustomerBagSummary | null>;
+  setShopifyCustomerId(identityId: string, shopifyCustomerId: string): Promise<void>;
+  getOrders(identityId: string): Promise<CustomerOrderSummary[]>;
+  getAddresses(identityId: string): Promise<CustomerAddressRecord[]>;
+  saveAddress(identityId: string, input: CustomerAddressInput): Promise<CustomerAddressRecord>;
+  deleteAddress(identityId: string, addressId: string): Promise<void>;
+  setDefaultAddress(identityId: string, addressId: string): Promise<void>;
+  upsertSyncedOrders(identityId: string, orders: Array<Omit<CustomerOrderSummary, "id">>): Promise<void>;
+  upsertSyncedAddresses(identityId: string, addresses: Array<Omit<CustomerAddressRecord, "id">>): Promise<void>;
 }
 
 type OtpChallenge = {
@@ -73,6 +121,40 @@ export function normalizePhone(input: string, country?: string | null): { e164: 
   const parsed = parsePhoneNumberFromString(input.trim(), country ? country.toUpperCase() as CountryCode : undefined);
   if (!parsed?.isValid() || !parsed.country) return null;
   return { e164: parsed.number, countryCode: parsed.country, dialingCode: `+${parsed.countryCallingCode}` };
+}
+
+export function validateAddressInput(input: CustomerAddressInput) {
+  const recipientName = input.recipientName.trim().slice(0, 120);
+  const address1 = input.address1.trim().slice(0, 200);
+  const address2 = input.address2?.trim().slice(0, 200) || null;
+  const city = input.city.trim().slice(0, 100);
+  const province = input.province?.trim().slice(0, 100) || null;
+  const postalCode = input.postalCode.trim().slice(0, 20);
+  const countryCode = input.countryCode.trim().toUpperCase().slice(0, 2);
+  const phoneRaw = input.phone?.trim() || "";
+  if (!recipientName || !address1 || !city || !postalCode) {
+    throw new Error("Recipient name, street address, city, and postal code are required.");
+  }
+  if (!/^[A-Z]{2}$/.test(countryCode)) {
+    throw new Error("Enter a valid 2-letter country code (for example IN).");
+  }
+  let phone: string | null = null;
+  if (phoneRaw) {
+    const normalized = normalizePhone(phoneRaw, countryCode);
+    if (!normalized) throw new Error("Enter a valid delivery mobile number.");
+    phone = normalized.e164;
+  }
+  return {
+    recipientName,
+    phone,
+    address1,
+    address2,
+    city,
+    province,
+    postalCode,
+    countryCode,
+    isDefault: Boolean(input.isDefault),
+  };
 }
 
 function sha256(value: string) {
@@ -132,7 +214,7 @@ export class IdentityService implements IdentityGateway {
     if (!phone) throw new Error("The verified mobile number is invalid.");
     let identity = this.identitiesByPhone.get(phone.e164);
     if (!identity) {
-      identity = { id: crypto.randomUUID(), phone: phone.e164, countryCode: phone.countryCode, dialingCode: phone.dialingCode, locale: locale?.slice(0, 35) || null, name: null, email: null, verifiedAt: new Date(), marketingConsent: null };
+      identity = { id: crypto.randomUUID(), phone: phone.e164, countryCode: phone.countryCode, dialingCode: phone.dialingCode, locale: locale?.slice(0, 35) || null, name: null, email: null, shopifyCustomerId: null, verifiedAt: new Date(), marketingConsent: null };
     }
     identity.verifiedAt = new Date();
     if (locale?.trim()) identity.locale = locale.trim().slice(0, 35);
@@ -227,6 +309,75 @@ export class IdentityService implements IdentityGateway {
       }
     }
     return latest;
+  }
+
+  private readonly ordersByCustomer = new Map<string, CustomerOrderSummary[]>();
+  private readonly addressesByCustomer = new Map<string, CustomerAddressRecord[]>();
+
+  async setShopifyCustomerId(identityId: string, shopifyCustomerId: string) {
+    const identity = this.identitiesById.get(identityId);
+    if (identity) identity.shopifyCustomerId = shopifyCustomerId;
+  }
+
+  async getOrders(identityId: string) {
+    return [...(this.ordersByCustomer.get(identityId) ?? [])].sort((a, b) => b.orderedAt.getTime() - a.orderedAt.getTime());
+  }
+
+  async getAddresses(identityId: string) {
+    return [...(this.addressesByCustomer.get(identityId) ?? [])].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  }
+
+  async saveAddress(identityId: string, input: CustomerAddressInput): Promise<CustomerAddressRecord> {
+    if (!this.identitiesById.has(identityId)) throw new Error("Profile was not found.");
+    const normalized = validateAddressInput(input);
+    const list = this.addressesByCustomer.get(identityId) ?? [];
+    if (normalized.isDefault || list.length === 0) {
+      for (const entry of list) entry.isDefault = false;
+      normalized.isDefault = true;
+    }
+    if (input.id) {
+      const existing = list.find((item) => item.id === input.id);
+      if (!existing) throw new Error("Address was not found.");
+      Object.assign(existing, normalized);
+      this.addressesByCustomer.set(identityId, list);
+      return existing;
+    }
+    const created: CustomerAddressRecord = { id: crypto.randomUUID(), shopifyAddressId: null, ...normalized };
+    list.push(created);
+    this.addressesByCustomer.set(identityId, list);
+    return created;
+  }
+
+  async deleteAddress(identityId: string, addressId: string) {
+    const list = this.addressesByCustomer.get(identityId) ?? [];
+    this.addressesByCustomer.set(identityId, list.filter((item) => item.id !== addressId));
+  }
+
+  async setDefaultAddress(identityId: string, addressId: string) {
+    const list = this.addressesByCustomer.get(identityId) ?? [];
+    const target = list.find((item) => item.id === addressId);
+    if (!target) throw new Error("Address was not found.");
+    for (const entry of list) entry.isDefault = entry.id === addressId;
+  }
+
+  async upsertSyncedOrders(identityId: string, orders: Array<Omit<CustomerOrderSummary, "id">>) {
+    const existing = this.ordersByCustomer.get(identityId) ?? [];
+    for (const order of orders) {
+      const match = existing.find((item) => item.shopifyOrderId === order.shopifyOrderId);
+      if (match) Object.assign(match, order);
+      else existing.push({ id: crypto.randomUUID(), ...order });
+    }
+    this.ordersByCustomer.set(identityId, existing);
+  }
+
+  async upsertSyncedAddresses(identityId: string, addresses: Array<Omit<CustomerAddressRecord, "id">>) {
+    const existing = this.addressesByCustomer.get(identityId) ?? [];
+    for (const addr of addresses) {
+      const match = addr.shopifyAddressId ? existing.find((item) => item.shopifyAddressId === addr.shopifyAddressId) : null;
+      if (match) Object.assign(match, addr);
+      else existing.push({ id: crypto.randomUUID(), ...addr });
+    }
+    this.addressesByCustomer.set(identityId, existing);
   }
 
   private consumeRateLimit(key: string) {

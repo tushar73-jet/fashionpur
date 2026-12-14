@@ -30,7 +30,7 @@
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
 
   let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, captchaDirty = false;
-  let resendUntil = 0, resendTimer, storefrontAuthenticated = false, sessionChecked = false, otpState = "idle", opener;
+  let resendUntil = 0, resendCount = 0, resendTimer, storefrontAuthenticated = false, sessionChecked = false, otpState = "idle", opener;
   let popupContext = "login", checkoutInProgress = false, autoTriggered = false, scheduledCartTimer = null, captureDebounceTimer = null;
   let lastSyncedSignature = "", syncInFlight = null;
   const cartClaimSecrets = new Map();
@@ -195,6 +195,7 @@
     requestId = reset.requestId;
     phone = reset.phone;
     resendUntil = reset.resendUntil;
+    resendCount = 0;
     otpState = "idle";
     phoneInput.value = "";
     codeInput.value = "";
@@ -334,6 +335,7 @@
     const effectiveReturnPath = copy.returnPathOverride || `${location.pathname}${location.search}`;
     const result = await api("/account/api/otp/widget-verify", {
       accessToken,
+      expectedPhone: phone || null,
       consent: showWhatsappConsent && consent.checked,
       consentSource: copy.consentSource,
       locale: navigator.language || null,
@@ -395,11 +397,26 @@
     if (privacy) termsCopy.append(privacy.cloneNode(true)); else termsCopy.append("Privacy Policy");
     termsCopy.append(".");
   }
+  const maxResends = () => {
+    const raw = Number(widgetData()?.retryCount);
+    return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 5) : 3;
+  };
   const countdown = () => {
     clearInterval(resendTimer);
     resend.hidden = false;
+    if (resendCount >= maxResends()) {
+      resend.disabled = true;
+      resend.textContent = "Resend limit reached";
+      return;
+    }
     resend.disabled = true;
     resendTimer = setInterval(() => {
+      if (resendCount >= maxResends()) {
+        clearInterval(resendTimer);
+        resend.disabled = true;
+        resend.textContent = "Resend limit reached";
+        return;
+      }
       const seconds = Math.ceil((resendUntil - Date.now()) / 1000);
       if (seconds <= 0) {
         clearInterval(resendTimer);
@@ -412,17 +429,29 @@
   };
   resend.addEventListener("click", async () => {
     if (otpState !== "awaiting-code") return;
+    if (resendCount >= maxResends()) {
+      resend.disabled = true;
+      resend.textContent = "Resend limit reached";
+      error.textContent = "Maximum resend limit reached. Use Change number to request a new OTP.";
+      return;
+    }
     otpState = "resending";
     error.textContent = "";
     resend.disabled = true;
     resend.textContent = "Resending…";
     try {
       await retryWidgetOtp();
+      resendCount += 1;
       resendUntil = Date.now() + 30000;
       countdown();
     } catch (item) {
-      resend.disabled = false;
-      resend.textContent = "Resend OTP";
+      if (resendCount >= maxResends()) {
+        resend.disabled = true;
+        resend.textContent = "Resend limit reached";
+      } else {
+        resend.disabled = false;
+        resend.textContent = "Resend OTP";
+      }
       showError(item);
     } finally {
       if (otpState === "resending") otpState = "awaiting-code";
