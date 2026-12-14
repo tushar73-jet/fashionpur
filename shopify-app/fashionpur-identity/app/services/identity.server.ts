@@ -2,10 +2,13 @@ import crypto from "node:crypto";
 import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { OtpProvider } from "./otp.server";
 
+export type ConsentSource = "otp-login" | "cart-exit-popup" | "profile";
+
 export type ConsentEvidence = {
   optedInAt: Date;
-  source: "otp-login" | "profile";
+  source: ConsentSource;
   policyVersion: string;
+  consentText?: string | null;
 };
 
 export type CustomerBagLine = {
@@ -38,7 +41,7 @@ export type CustomerIdentity = {
 export interface IdentityGateway {
   startOtp(phoneInput: string, ip: string): Promise<{ requestId: string; expiresAt: Date }>;
   verifyOtp(phoneInput: string, requestId: string, code: string, consent: boolean, locale?: string | null): Promise<CustomerIdentity>;
-  completeVerifiedPhone(phoneInput: string, consent: boolean, locale?: string | null): Promise<CustomerIdentity>;
+  completeVerifiedPhone(phoneInput: string, consent: boolean, locale?: string | null, consentSource?: "otp-login" | "cart-exit-popup"): Promise<CustomerIdentity>;
   createSession(identityId: string): Promise<{ token: string; csrfToken: string; expiresAt: Date }>;
   createLoginHandoff(identityId: string, returnPath: string): Promise<{ code: string; expiresAt: Date }>;
   consumeLoginHandoff(code: string): Promise<{ session: { token: string; csrfToken: string; expiresAt: Date }; returnPath: string }>;
@@ -119,7 +122,12 @@ export class IdentityService implements IdentityGateway {
     return this.completeVerifiedPhone(phone.e164, consent, locale);
   }
 
-  async completeVerifiedPhone(phoneInput: string, consent: boolean, locale?: string | null): Promise<CustomerIdentity> {
+  async completeVerifiedPhone(
+    phoneInput: string,
+    consent: boolean,
+    locale?: string | null,
+    consentSource: "otp-login" | "cart-exit-popup" = "otp-login",
+  ): Promise<CustomerIdentity> {
     const phone = normalizePhone(phoneInput.trim().startsWith("+") ? phoneInput : `+${phoneInput}`);
     if (!phone) throw new Error("The verified mobile number is invalid.");
     let identity = this.identitiesByPhone.get(phone.e164);
@@ -128,7 +136,14 @@ export class IdentityService implements IdentityGateway {
     }
     identity.verifiedAt = new Date();
     if (locale?.trim()) identity.locale = locale.trim().slice(0, 35);
-    if (consent) identity.marketingConsent = { optedInAt: new Date(), source: "otp-login", policyVersion: "2026-11-19" };
+    if (consent) {
+      identity.marketingConsent = {
+        optedInAt: new Date(),
+        source: consentSource === "cart-exit-popup" ? "cart-exit-popup" : "otp-login",
+        policyVersion: "2026-11-19",
+        consentText: "Receive offers and updates on WhatsApp",
+      };
+    }
     this.identitiesByPhone.set(phone.e164, identity);
     this.identitiesById.set(identity.id, identity);
     return identity;
@@ -185,14 +200,34 @@ export class IdentityService implements IdentityGateway {
     const identity = this.identitiesById.get(identityId);
     if (!identity) throw new Error("Profile was not found.");
     identity.marketingConsent = optedIn
-      ? { optedInAt: new Date(), source: "profile", policyVersion: "2026-11-19" }
+      ? { optedInAt: new Date(), source: "profile", policyVersion: "2026-11-19", consentText: "Receive Fashionpur offers & restocks on WhatsApp" }
       : null;
     return identity;
   }
 
-  async claimCart(identityId: string, cartToken: string | null, claimSecret: string | null) { void identityId; void cartToken; void claimSecret; }
+  private readonly carts = new Map<string, { customerId: string | null; claimSecretHash: string; summary: CustomerBagSummary; status: "active" | "cleared" }>();
 
-  async getActiveBag(identityId: string): Promise<CustomerBagSummary | null> { void identityId; return null; }
+  upsertTestCart(cartToken: string, claimSecret: string, summary: CustomerBagSummary, status: "active" | "cleared" = "active") {
+    this.carts.set(cartToken, { customerId: null, claimSecretHash: sha256(claimSecret), summary, status });
+  }
+
+  async claimCart(identityId: string, cartToken: string | null, claimSecret: string | null) {
+    if (!cartToken || !claimSecret || claimSecret.length < 32) return;
+    const existing = this.carts.get(cartToken);
+    if (!existing || existing.status !== "active") return;
+    if (existing.claimSecretHash !== sha256(claimSecret)) return;
+    existing.customerId = identityId;
+  }
+
+  async getActiveBag(identityId: string): Promise<CustomerBagSummary | null> {
+    let latest: CustomerBagSummary | null = null;
+    for (const entry of this.carts.values()) {
+      if (entry.customerId === identityId && entry.status === "active" && entry.summary.items.length > 0) {
+        if (!latest || entry.summary.lastActivityAt > latest.lastActivityAt) latest = entry.summary;
+      }
+    }
+    return latest;
+  }
 
   private consumeRateLimit(key: string) {
     const now = Date.now();

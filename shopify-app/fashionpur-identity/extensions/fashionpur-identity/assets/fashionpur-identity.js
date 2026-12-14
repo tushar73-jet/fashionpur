@@ -1,24 +1,47 @@
 (() => {
   const DISMISS = "fashionpur_identity_popup_dismissed_until";
+  const CHANNEL_NAME = "fashionpur_identity_sync";
   const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], a[href='/account/login'], a[href^='/account/login?'], .fp-mobile-nav a[href^='/account']";
+  const CHECKOUT_CONTROL = "#checkout, [name='checkout'], .cart__checkout-button, a[href*='/checkout'], button[data-checkout], [id*='magic'], [class*='magic'], [id*='razorpay'], [class*='razorpay'], shopify-accelerated-checkout, shopify-accelerated-checkout-cart";
   const CAPTCHA_CONTAINER_ID = "fashionpur-msg91-captcha";
   const host = document.querySelector("fashionpur-identity");
   const popupState = window.FashionpurIdentityPopupState;
   if (!host || !popupState) return;
 
+  const parseFlag = (value, fallback = true) => value == null || value === "" ? fallback : value !== "false";
+  const parseNonNegative = (value, fallback) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  };
+
   const endpoint = host.dataset.cartEndpoint;
   const accountUrl = host.dataset.accountUrl;
-  const delay = Number(host.dataset.delay || 3000);
+  const delay = parseNonNegative(host.dataset.delay, popupState.DEFAULT_CART_DELAY_SECONDS * 1000);
+  const dismissDays = Math.max(1, parseNonNegative(host.dataset.cartPopupDismissDays, popupState.DEFAULT_DISMISS_DAYS));
+  const dismissDurationMs = dismissDays * 86400000;
   const otpLength = Number(host.dataset.otpLength || popupState.DEFAULT_OTP_LENGTH);
+  const cartPopupEnabled = parseFlag(host.dataset.cartPopupEnabled, true);
+  const cartPopupDesktop = parseFlag(host.dataset.cartPopupDesktop, true);
+  const cartPopupMobile = parseFlag(host.dataset.cartPopupMobile, true);
+  const cartPopupExitIntent = parseFlag(host.dataset.cartPopupExitIntent, true);
+  const showWhatsappConsent = parseFlag(host.dataset.showWhatsappConsent, true);
+  const cartHeading = host.dataset.cartPopupHeading || popupState.DEFAULT_CART_HEADING;
+  const cartDescription = host.dataset.cartPopupDescription || popupState.DEFAULT_CART_DESCRIPTION;
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
-  let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, captchaDirty = false, resendUntil = 0, resendTimer, storefrontAuthenticated = false, otpState = "idle", opener;
-  const cartClaimSecrets = new Map();
 
+  let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, captchaDirty = false;
+  let resendUntil = 0, resendTimer, storefrontAuthenticated = false, sessionChecked = false, otpState = "idle", opener;
+  let popupContext = "login", checkoutInProgress = false, autoTriggered = false, scheduledCartTimer = null, captureDebounceTimer = null;
+  let lastSyncedSignature = "", syncInFlight = null;
+  const cartClaimSecrets = new Map();
+  const broadcast = typeof BroadcastChannel === "function" ? new BroadcastChannel(CHANNEL_NAME) : null;
+
+  const isCartPage = () => /^\/cart\/?$/.test(location.pathname);
+  const isMobileViewport = () => Boolean(window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth < 768);
   const dismissalUntil = () => { try { return Number(localStorage.getItem(DISMISS) || 0); } catch { return 0; } };
-  // Draft-theme testing must not require clearing mobile Safari/Chrome storage
-  // after a shopper has dismissed the prompt. This query parameter is inert
-  // unless explicitly present and is not used by normal shoppers.
-  const canPrompt = () => !storefrontAuthenticated && (testPopup || Date.now() >= dismissalUntil());
+  const isSuppressed = () => !testPopup && Date.now() < dismissalUntil();
+  const cartItemCount = (value = cart) => Number(value?.item_count ?? (Array.isArray(value?.items) ? value.items.reduce((sum, item) => sum + Number(item?.quantity || 0), 0) : 0));
+
   const secretFor = (token) => {
     if (cartClaimSecrets.has(token)) return cartClaimSecrets.get(token);
     const key = `fashionpur_cart_claim_${token}`;
@@ -32,40 +55,85 @@
     cartClaimSecrets.set(token, value);
     return value;
   };
-  const capture = async () => {
-    if (!endpoint) return null;
-    const response = await fetch("/cart.js", { credentials: "same-origin" });
-    if (!response.ok) return null;
-    cart = await response.json();
-    if (cart.token) {
-      fetch(endpoint, {
-        method: "POST", credentials: "same-origin",
-        headers: { "content-type": "application/json", "x-fashionpur-cart-claim": secretFor(cart.token) },
-        body: JSON.stringify(cart), keepalive: true,
-      }).catch(() => {});
+
+  const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const attemptId = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  const syncCartPayload = async (snapshot, { keepalive = false } = {}) => {
+    if (!endpoint || !snapshot?.token) return;
+    const signature = popupState.cartSignature(snapshot);
+    if (signature && signature === lastSyncedSignature) return;
+    const post = () => fetch(endpoint, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "content-type": "application/json",
+        "x-fashionpur-cart-claim": secretFor(snapshot.token),
+        "x-fashionpur-attempt": attemptId(),
+      },
+      body: JSON.stringify(snapshot),
+      keepalive,
+    });
+    let res = await post().catch(() => null);
+    if ((!res || (!res.ok && res.status >= 500)) && !keepalive) {
+      await pause(800);
+      res = await post().catch(() => null);
     }
-    return cart;
+    if (res?.ok && signature) lastSyncedSignature = signature;
   };
+
+  const capture = async ({ force = false, keepalive = false } = {}) => {
+    if (!endpoint) return null;
+    if (syncInFlight && !force && !keepalive) return syncInFlight;
+    const run = (async () => {
+      try {
+        const response = await fetch("/cart.js", { credentials: "same-origin", cache: "no-store", keepalive });
+        if (!response.ok) return null;
+        cart = await response.json();
+        if (cartItemCount(cart) <= 0) cancelScheduledCartPopup();
+        if (cart?.token) {
+          if (force) lastSyncedSignature = "";
+          await syncCartPayload(cart, { keepalive });
+        }
+        return cart;
+      } catch {
+        return null;
+      }
+    })();
+    if (!keepalive) {
+      syncInFlight = run;
+      run.finally(() => { if (syncInFlight === run) syncInFlight = null; });
+    }
+    return run;
+  };
+
+  const scheduleCartCapture = (waitMs = 250, options = {}) => {
+    clearTimeout(captureDebounceTimer);
+    captureDebounceTimer = setTimeout(() => { capture(options); }, waitMs);
+  };
+
   const go = (path = "/account/profile") => {
     if (!accountUrl) return;
     const url = new URL(accountUrl, location.origin);
     url.pathname = path;
     url.searchParams.set("return_to", host.dataset.returnTo || location.pathname);
-    if (cart?.token) url.searchParams.set("cart_token", cart.token);
     location.assign(url.toString());
   };
 
   const modal = document.createElement("section");
   modal.className = "fashionpur-otp";
   modal.hidden = true;
-  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">Welcome to Fashionpur</h2><p class="fashionpur-otp__intro">Sign in or create your account</p><label class="fashionpur-otp__label" for="fashionpur-otp-phone">Mobile number</label><input class="fashionpur-otp__country" list="fashionpur-otp-countries" aria-label="Country or dialing code" autocomplete="off"><datalist id="fashionpur-otp-countries"><option data-code="IN" value="🇮🇳 India +91"><option data-code="US" value="🇺🇸 United States +1"><option data-code="CA" value="🇨🇦 Canada +1"><option data-code="GB" value="🇬🇧 United Kingdom +44"><option data-code="AE" value="🇦🇪 United Arab Emirates +971"><option data-code="SA" value="🇸🇦 Saudi Arabia +966"><option data-code="QA" value="🇶🇦 Qatar +974"><option data-code="KW" value="🇰🇼 Kuwait +965"><option data-code="BH" value="🇧🇭 Bahrain +973"><option data-code="OM" value="🇴🇲 Oman +968"><option data-code="DE" value="🇩🇪 Germany +49"><option data-code="FR" value="🇫🇷 France +33"><option data-code="IT" value="🇮🇹 Italy +39"><option data-code="ES" value="🇪🇸 Spain +34"><option data-code="NL" value="🇳🇱 Netherlands +31"><option data-code="BE" value="🇧🇪 Belgium +32"><option data-code="IE" value="🇮🇪 Ireland +353"><option data-code="SE" value="🇸🇪 Sweden +46"><option data-code="CH" value="🇨🇭 Switzerland +41"></datalist><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="Enter mobile number" inputmode="tel" autocomplete="tel"><div id="fashionpur-msg91-captcha" class="fashionpur-otp__captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Receive offers and updates on WhatsApp <span>(optional)</span></label><p class="fashionpur-otp__terms">By continuing, you agree to our Terms and Privacy Policy.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">Continue securely</button><button class="fashionpur-otp__dismiss" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div>`;
+  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">${popupState.DEFAULT_LOGIN_HEADING}</h2><p class="fashionpur-otp__intro">${popupState.DEFAULT_LOGIN_DESCRIPTION}</p><label class="fashionpur-otp__label" for="fashionpur-otp-phone">Mobile number</label><input class="fashionpur-otp__country" list="fashionpur-otp-countries" aria-label="Country or dialing code" autocomplete="off"><datalist id="fashionpur-otp-countries"><option data-code="IN" value="🇮🇳 India +91"><option data-code="US" value="🇺🇸 United States +1"><option data-code="CA" value="🇨🇦 Canada +1"><option data-code="GB" value="🇬🇧 United Kingdom +44"><option data-code="AE" value="🇦🇪 United Arab Emirates +971"><option data-code="SA" value="🇸🇦 Saudi Arabia +966"><option data-code="QA" value="🇶🇦 Qatar +974"><option data-code="KW" value="🇰🇼 Kuwait +965"><option data-code="BH" value="🇧🇭 Bahrain +973"><option data-code="OM" value="🇴🇲 Oman +968"><option data-code="DE" value="🇩🇪 Germany +49"><option data-code="FR" value="🇫🇷 France +33"><option data-code="IT" value="🇮🇹 Italy +39"><option data-code="ES" value="🇪🇸 Spain +34"><option data-code="NL" value="🇳🇱 Netherlands +31"><option data-code="BE" value="🇧🇪 Belgium +32"><option data-code="IE" value="🇮🇪 Ireland +353"><option data-code="SE" value="🇸🇪 Sweden +46"><option data-code="CH" value="🇨🇭 Switzerland +41"></datalist><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="Enter mobile number" inputmode="tel" autocomplete="tel"><div id="fashionpur-msg91-captcha" class="fashionpur-otp__captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Receive offers and updates on WhatsApp <span>(optional)</span></label><p class="fashionpur-otp__terms">By continuing, you agree to our Terms and Privacy Policy.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">Continue securely</button><button class="fashionpur-otp__dismiss" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div>`;
   document.body.append(modal);
 
   const button = modal.querySelector(".fashionpur-otp__continue");
+  const titleHeading = modal.querySelector("#fashionpur-otp-title");
+  const introCopy = modal.querySelector('[data-step="number"] .fashionpur-otp__intro');
   const phoneInput = modal.querySelector(".fashionpur-otp__phone");
   const countryInput = modal.querySelector(".fashionpur-otp__country");
   const codeInput = modal.querySelector(".fashionpur-otp__code");
   const error = modal.querySelector(".fashionpur-otp__error");
+  const consentLabel = modal.querySelector(".fashionpur-otp__consent");
   const consent = modal.querySelector(".fashionpur-otp__consent input");
   const numberStep = modal.querySelector('[data-step="number"]');
   const codeStep = modal.querySelector('[data-step="code"]');
@@ -76,6 +144,16 @@
   const suggested = countryOption(host.dataset.country) || countryOption("IN");
   countryInput.value = suggested.value;
 
+  const activeCopy = () => popupState.popupCopyForContext(popupContext, { cartHeading, cartDescription });
+
+  const applyContextCopy = () => {
+    const copy = activeCopy();
+    titleHeading.textContent = copy.heading;
+    introCopy.textContent = copy.description;
+    if (consentLabel) consentLabel.hidden = !showWhatsappConsent;
+    if (!numberStep.hidden) button.textContent = copy.submitLabel;
+  };
+
   const dialingCode = () => {
     const selected = countryOption(countryInput.value)?.value.match(/\+(\d+)/)?.[1];
     if (!phone?.startsWith("+")) return `+${selected || "91"}`;
@@ -85,19 +163,32 @@
   const setStep = (step) => {
     numberStep.hidden = step !== "number";
     codeStep.hidden = step !== "code";
-    button.textContent = step === "number" ? "Continue securely" : "Verify & continue";
+    button.textContent = step === "number" ? activeCopy().submitLabel : "Verify & continue";
     if (step === "number") phoneInput.focus(); else codeInput.focus();
   };
   const showError = (item) => { error.textContent = popupState.shopperError(item?.message || item); };
 
+  const cancelScheduledCartPopup = () => {
+    clearTimeout(scheduledCartTimer);
+    scheduledCartTimer = null;
+  };
+
+  const persistDismissal = () => {
+    const until = String(Date.now() + dismissDurationMs);
+    try { localStorage.setItem(DISMISS, until); } catch { /* Private browsing may block storage. */ }
+    broadcast?.postMessage({ type: "dismissed", until });
+  };
+
   const dismiss = () => {
     clearInterval(resendTimer);
+    cancelScheduledCartPopup();
     modal.hidden = true;
-    try { localStorage.setItem(DISMISS, String(Date.now() + 604800000)); } catch { /* Private browsing may block storage. */ }
+    persistDismissal();
     opener?.focus?.();
   };
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   modal.querySelector(".fashionpur-otp__dismiss").addEventListener("click", dismiss);
+
   const resetPopup = () => {
     const reset = popupState.resetVerification();
     clearInterval(resendTimer);
@@ -113,13 +204,16 @@
     resend.disabled = false;
     resend.textContent = "Resend OTP";
     error.textContent = reset.error || "";
+    applyContextCopy();
     setStep(reset.stage);
     if (widgetConfig && (captchaDirty || widgetInitializationError)) {
       reinitWidget().catch(() => {});
     }
   };
-  const showPopup = (trigger = document.activeElement) => {
+  const showPopup = (trigger = document.activeElement, context = "login") => {
     if (!modal.hidden) return;
+    popupContext = context === "cart" ? "cart" : "login";
+    cancelScheduledCartPopup();
     opener = trigger instanceof HTMLElement ? trigger : null;
     resetPopup();
     modal.hidden = false;
@@ -144,7 +238,6 @@
     if (!response.ok) throw new Error(data.error || "Please try again.");
     return data;
   };
-  const attemptId = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const api = (path, body) => fetch(new URL(path, accountUrl).toString(), {
     method: "POST", credentials: "include", headers: { "content-type": "application/json", "x-fashionpur-attempt": attemptId() }, body: JSON.stringify(body),
   }).then(json);
@@ -158,7 +251,6 @@
     const finish = (callback) => (value) => { clearTimeout(timer); callback(value); };
     try { call(finish(resolve), finish(reject)); } catch (error) { clearTimeout(timer); reject(error); }
   });
-  const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const widgetData = () => typeof window.getWidgetData === "function" ? window.getWidgetData() : null;
   const captchaTypeOf = (data) => Number(data?.widgetMeta?.captcha_type ?? data?.widgetMeta?.captchaType ?? 0);
   const needsInteractiveCaptcha = (data) => Boolean(data?.captchaValidations) && (captchaTypeOf(data) === 1 || captchaTypeOf(data) === 3);
@@ -172,8 +264,6 @@
       await pause(100);
     }
     if (!data) throw new Error("MSG91 Widget is still initializing. Please try again.");
-    // MSG91 exposes widgetData before CaptchaManager finishes loading hCaptcha/reCAPTCHA.
-    // Waiting for the captcha iframe prevents sendOtp() firing with null captchaToken.
     if (needsInteractiveCaptcha(data)) {
       for (let attempt = 0; attempt < 80; attempt += 1) {
         if (widgetInitializationError) throw new Error(widgetInitializationError);
@@ -184,8 +274,6 @@
     }
     return data;
   };
-  // MSG91 returns its JWT at `access-token`; `message` is usually only a
-  // shopper-facing success message and cannot be verified server-side.
   const extractAccessToken = (value) => {
     const root = value && typeof value === "object" ? value : {};
     const nested = root.data && typeof root.data === "object" ? root.data : {};
@@ -203,8 +291,6 @@
     widgetInitializationError = null;
     captchaDirty = false;
     document.getElementById(CAPTCHA_CONTAINER_ID)?.replaceChildren();
-    // The SDK requires a success callback during initialisation. Method
-    // callbacks below own the shopper-visible OTP state and errors.
     window.initSendOTP({
       widgetId: config.widgetId,
       tokenAuth: config.tokenAuth,
@@ -244,12 +330,19 @@
     try { return await widgetLoading; } finally { widgetLoading = null; }
   };
   const completeWidgetVerify = async (accessToken) => {
+    const copy = activeCopy();
+    const effectiveReturnPath = copy.returnPathOverride || `${location.pathname}${location.search}`;
     const result = await api("/account/api/otp/widget-verify", {
-      accessToken, consent: consent.checked, locale: navigator.language || null,
-      cartToken: cart?.token, cartClaimSecret: cart?.token ? secretFor(cart.token) : null,
-      returnPath: `${location.pathname}${location.search}`,
+      accessToken,
+      consent: showWhatsappConsent && consent.checked,
+      consentSource: copy.consentSource,
+      locale: navigator.language || null,
+      cartToken: cart?.token,
+      cartClaimSecret: cart?.token ? secretFor(cart.token) : null,
+      returnPath: effectiveReturnPath,
     });
     if (!result.handoffUrl) throw new Error("Fashionpur could not complete your secure sign-in. Please try again.");
+    broadcast?.postMessage({ type: "authenticated" });
     return result;
   };
   const sendWidgetOtp = async () => {
@@ -267,8 +360,6 @@
       if (!requestId) throw new Error("MSG91 did not return an OTP request. Please try again.");
       return { invisibleAccessToken: null };
     } catch (item) {
-      // MSG91's SDK resets hCaptcha inside its own catch block, but timeouts or
-      // stale tokens require reinitializing to guarantee a clean captchaToken.
       if (/timed out|captcha/i.test(item?.message || "") && window.isCaptchaVerified?.()) {
         reinitWidget().catch(() => {});
       }
@@ -374,7 +465,7 @@
         codeInput.focus();
       } catch (item) {
         showError(item);
-        button.textContent = "Continue securely";
+        button.textContent = activeCopy().submitLabel;
       } finally {
         if (otpState === "sending") otpState = "idle";
         if (otpState !== "redirecting") button.disabled = false;
@@ -392,8 +483,6 @@
       const result = await verifyWidgetOtp();
       otpState = "redirecting";
       clearInterval(resendTimer);
-      // This is a top-level visit to the dedicated account origin. It sets an
-      // HttpOnly cookie there; no reusable session credential is exposed here.
       location.assign(result.handoffUrl);
     } catch (item) {
       showError(item);
@@ -406,37 +495,146 @@
     }
   });
 
-  const openAccountOrLogin = () => capture().catch(() => null).finally(() => storefrontAuthenticated ? go() : showPopup());
+  const isBusyInteracting = () => {
+    const active = document.activeElement;
+    if (active && !modal.contains(active) && active.matches("input, textarea, select")) return true;
+    if (document.querySelector("header [aria-expanded='true'], nav [aria-expanded='true'], header details[open], .header__submenu:hover")) return true;
+    return false;
+  };
+
+  const canAutoTriggerCartPopup = () => sessionChecked && popupState.shouldTriggerCartPopup({
+    enabled: cartPopupEnabled,
+    desktopEnabled: cartPopupDesktop,
+    mobileEnabled: cartPopupMobile,
+    isMobile: isMobileViewport(),
+    isCartPage: isCartPage(),
+    itemCount: cartItemCount(),
+    authenticated: storefrontAuthenticated,
+    suppressed: isSuppressed(),
+    popupOpen: !modal.hidden,
+    checkoutInProgress,
+    autoTriggered,
+  });
+
+  const triggerCartExitPopup = async () => {
+    const latest = await capture();
+    if (latest) cart = latest;
+    if (!canAutoTriggerCartPopup()) return;
+    autoTriggered = true;
+    showPopup(null, "cart");
+  };
+
+  const scheduleCartFallbackTimer = (waitMs = delay) => {
+    cancelScheduledCartPopup();
+    if (!isCartPage() || !cartPopupEnabled) return;
+    scheduledCartTimer = setTimeout(() => {
+      if (isBusyInteracting()) {
+        scheduleCartFallbackTimer(3000);
+        return;
+      }
+      triggerCartExitPopup();
+    }, waitMs);
+  };
+
+  const openAccountOrLogin = () => capture().catch(() => null).finally(() => storefrontAuthenticated ? go() : showPopup(document.activeElement, "login"));
+
+  document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+    if (event.target.closest(CHECKOUT_CONTROL)) {
+      checkoutInProgress = true;
+      cancelScheduledCartPopup();
+    }
+  }, true);
+
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const target = event.target.closest(`[data-identity-login], [data-identity-account], ${ACCOUNT_CONTROL}`);
     if (!target) return;
     event.preventDefault();
     if (target.hasAttribute("data-identity-account") || target.matches(ACCOUNT_CONTROL)) openAccountOrLogin();
-    else { capture().catch(() => null); showPopup(target); }
+    else { capture().catch(() => null); showPopup(target, "login"); }
   });
 
-  const changed = () => { capture(); };
+  document.addEventListener("submit", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const submitter = event.submitter instanceof Element ? event.submitter : null;
+    if (submitter?.closest(CHECKOUT_CONTROL) || event.target.matches("form[action*='/cart']") && submitter?.getAttribute("name") === "checkout") {
+      checkoutInProgress = true;
+      cancelScheduledCartPopup();
+    }
+  }, true);
+
+  if (isCartPage()) {
+    document.addEventListener("mouseout", (event) => {
+      if (isMobileViewport() || !cartPopupExitIntent) return;
+      if (!popupState.isDesktopExitIntent({
+        clientY: event.clientY,
+        hasRelatedTarget: Boolean(event.relatedTarget),
+        busyInteracting: isBusyInteracting(),
+      })) return;
+      if (!canAutoTriggerCartPopup()) return;
+      cancelScheduledCartPopup();
+      triggerCartExitPopup();
+    });
+  }
+
   const originalFetch = window.fetch;
   window.fetch = function (...args) {
     const result = originalFetch.apply(this, args);
     const url = String(args[0] instanceof Request ? args[0].url : args[0]);
-    if (/\/cart\/(add|change|update|clear)\.js/.test(url)) result.finally(() => setTimeout(changed, 250));
+    if (/\/cart\/(add|change|update|clear)(\.js)?(\?|$)/.test(url)) {
+      result.finally(() => {
+        scheduleCartCapture(250, { force: true });
+        broadcast?.postMessage({ type: "cart_changed" });
+      });
+    }
     return result;
   };
-  const drawerOpened = () => document.querySelector("cart-drawer[open], .cart-drawer.is-open, #CartDrawer.is-open");
+  for (const eventName of ["cart:updated", "cart:change", "cart-update"]) {
+    document.addEventListener(eventName, () => scheduleCartCapture(250, { force: true }));
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") capture({ keepalive: true });
+  });
+  window.addEventListener("pagehide", () => { capture({ keepalive: true }); });
+  window.addEventListener("storage", (event) => {
+    if (event.key === DISMISS && isSuppressed()) cancelScheduledCartPopup();
+  });
+  broadcast?.addEventListener("message", (event) => {
+    if (event.data?.type === "dismissed" && isSuppressed()) cancelScheduledCartPopup();
+    if (event.data?.type === "cart_changed") scheduleCartCapture(400);
+    if (event.data?.type === "authenticated") {
+      storefrontAuthenticated = true;
+      cancelScheduledCartPopup();
+    }
+  });
+
+  let wasDrawerOpen = false;
   new MutationObserver(() => {
-    if (drawerOpened() && canPrompt()) capture().then(() => setTimeout(() => { if (canPrompt()) showPopup(); }, delay));
+    const openDrawer = Boolean(document.querySelector("cart-drawer[open], .cart-drawer.is-open, #CartDrawer.is-open"));
+    if (openDrawer && !wasDrawerOpen) scheduleCartCapture(250);
+    wasDrawerOpen = openDrawer;
   }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open", "class"] });
 
   fetch(new URL("/account/api/session", accountUrl).toString(), { credentials: "include" }).then((response) => response.json()).then((session) => {
+    sessionChecked = true;
     storefrontAuthenticated = session.authenticated === true;
     if (storefrontAuthenticated) {
+      cancelScheduledCartPopup();
       host.querySelector("[data-identity-login]").hidden = true;
       const account = host.querySelector("[data-identity-account]");
       account.style.display = "inline-block";
       account.textContent = session.name || session.maskedPhone || "My Account";
+    } else if (isCartPage() && canAutoTriggerCartPopup()) {
+      scheduleCartFallbackTimer();
     }
-  }).catch(() => {});
-  if (location.pathname === "/cart") capture().then(() => { if (canPrompt()) setTimeout(() => { if (canPrompt()) showPopup(); }, delay); });
+  }).catch(() => {
+    sessionChecked = true;
+    if (isCartPage() && canAutoTriggerCartPopup()) scheduleCartFallbackTimer();
+  });
+
+  capture().then(() => {
+    if (isCartPage() && canAutoTriggerCartPopup()) scheduleCartFallbackTimer();
+  });
 })();

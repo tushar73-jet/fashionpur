@@ -13,6 +13,7 @@ import { otpCorrelationId, otpFailureCategory } from "../app/services/otp-diagno
 import { shopperOtpError } from "../app/services/otp-error.server";
 import { getIdentityService } from "../app/services/identity-runtime.server";
 import { action as profileAction, loader as profileLoader } from "../app/routes/account.profile";
+import { action as widgetVerifyAction } from "../app/routes/account.api.otp.widget-verify";
 
 async function popupStateContract() {
   const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
@@ -22,11 +23,25 @@ async function popupStateContract() {
   vm.runInNewContext(source, context);
   return context.FashionpurIdentityPopupState as {
     DEFAULT_OTP_LENGTH: number;
+    DEFAULT_CART_DELAY_SECONDS: number;
+    DEFAULT_DISMISS_DAYS: number;
+    DEFAULT_CART_HEADING: string;
+    DEFAULT_CART_DESCRIPTION: string;
+    cartSignature(cart: unknown): string;
     extractProviderError(reason: unknown, fallback?: string): string;
+    isDesktopExitIntent(eventLike: { clientY?: number; hasRelatedTarget?: boolean; busyInteracting?: boolean }): boolean;
     isOtpCode(value: string, length?: number): boolean;
     maskPhone(phone: string, dialingCode: string): string;
+    popupCopyForContext(context: string, options?: { cartHeading?: string; cartDescription?: string }): {
+      heading: string;
+      description: string;
+      submitLabel: string;
+      consentSource: string;
+      returnPathOverride: string | null;
+    };
     resetVerification(): { stage: string; requestId: null; phone: null; resendUntil: 0; consent: false; error: null };
     shopperError(message: string): string;
+    shouldTriggerCartPopup(state: Record<string, unknown>): boolean;
   };
 }
 
@@ -220,6 +235,11 @@ test("the storefront extension owns Dawn desktop and mobile account links", asyn
   assert.match(script, /needsInteractiveCaptcha/);
   assert.match(script, /isCaptchaVerified/);
   assert.match(script, /reinitWidget/);
+  assert.match(script, /CHECKOUT_CONTROL/);
+  assert.match(script, /razorpay/i);
+  assert.match(script, /visibilitychange/);
+  assert.match(script, /pagehide/);
+  assert.match(script, /BroadcastChannel/);
   assert.match(script, /event\.target instanceof Element/);
   assert.match(script, /if \(!modal\.hidden\) return;/);
   assert.match(script, /cartClaimSecrets/);
@@ -457,4 +477,416 @@ test("CSRF tokens are required for authenticated JSON mutations", () => {
   assert.doesNotThrow(() => assertCsrf("correct-token", "correct-token"));
   assert.throws(() => assertCsrf(null, "correct-token"), (error: unknown) => error instanceof Response && error.status === 403);
   assert.throws(() => assertCsrf("wrong-token", "correct-token"), (error: unknown) => error instanceof Response && error.status === 403);
+});
+
+test("Phase 1 cart exit popup triggers, suppression, copy, and deduplication contract", async () => {
+  const popup = await popupStateContract();
+  assert.equal(popup.DEFAULT_CART_DELAY_SECONDS, 15);
+  assert.equal(popup.DEFAULT_DISMISS_DAYS, 7);
+
+  const cartCopy = popup.popupCopyForContext("cart");
+  assert.equal(cartCopy.heading, "Don't leave your favourites behind!");
+  assert.equal(cartCopy.description, "Log in to save your shopping cart and continue shopping anytime.");
+  assert.equal(cartCopy.submitLabel, "Continue with OTP");
+  assert.equal(cartCopy.consentSource, "cart-exit-popup");
+  assert.equal(cartCopy.returnPathOverride, "/cart");
+
+  const loginCopy = popup.popupCopyForContext("login");
+  assert.equal(loginCopy.heading, "Welcome to Fashionpur");
+  assert.equal(loginCopy.submitLabel, "Continue securely");
+  assert.equal(loginCopy.returnPathOverride, null);
+
+  const base = {
+    enabled: true,
+    desktopEnabled: true,
+    mobileEnabled: true,
+    isMobile: false,
+    isCartPage: true,
+    itemCount: 1,
+    authenticated: false,
+    suppressed: false,
+    popupOpen: false,
+    checkoutInProgress: false,
+    autoTriggered: false,
+  };
+  assert.equal(popup.shouldTriggerCartPopup(base), true);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, isMobile: true }), true);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, itemCount: 0 }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, authenticated: true }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, suppressed: true }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, popupOpen: true }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, checkoutInProgress: true }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, isCartPage: false }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, isMobile: true, mobileEnabled: false }), false);
+  assert.equal(popup.shouldTriggerCartPopup({ ...base, isMobile: false, desktopEnabled: false }), false);
+
+  assert.equal(popup.isDesktopExitIntent({ clientY: 4, hasRelatedTarget: false, busyInteracting: false }), true);
+  assert.equal(popup.isDesktopExitIntent({ clientY: 60, hasRelatedTarget: false, busyInteracting: false }), false);
+  assert.equal(popup.isDesktopExitIntent({ clientY: 4, hasRelatedTarget: true, busyInteracting: false }), false);
+  assert.equal(popup.isDesktopExitIntent({ clientY: 4, hasRelatedTarget: false, busyInteracting: true }), false);
+
+  const sig1 = popup.cartSignature({ token: "c1", item_count: 1, total_price: 349900, currency: "INR", items: [{ variant_id: 11, quantity: 1 }] });
+  const sig2 = popup.cartSignature({ token: "c1", item_count: 2, total_price: 699800, currency: "INR", items: [{ variant_id: 11, quantity: 2 }] });
+  assert.ok(sig1 && sig2 && sig1 !== sig2);
+});
+
+test("Theme app embed schema exposes configurable cart exit popup defaults", async () => {
+  const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");
+  for (const setting of [
+    "cart_popup_enabled",
+    "cart_popup_desktop",
+    "cart_popup_mobile",
+    "cart_popup_exit_intent",
+    "cart_popup_delay_seconds",
+    "cart_popup_dismiss_days",
+    "cart_popup_heading",
+    "cart_popup_description",
+    "show_whatsapp_consent",
+  ]) {
+    assert.match(liquid, new RegExp(setting));
+  }
+});
+
+test("WhatsApp consent preserves withdrawal across subsequent logins and records cart-exit source", async () => {
+  const service = new IdentityService(new MockOtpProvider("123456"));
+  const customer = await service.completeVerifiedPhone("+919934456783", true, "en-IN", "cart-exit-popup");
+  assert.equal(customer.marketingConsent?.source, "cart-exit-popup");
+
+  // Logging in again without ticking consent preserves existing opt-in.
+  const relogin = await service.completeVerifiedPhone("+919934456783", false, "en-IN", "otp-login");
+  assert.equal(relogin.marketingConsent?.source, "cart-exit-popup");
+
+  // Withdrawing consent persists across subsequent logins when consent stays unchecked.
+  await service.updateMarketingConsent(customer.id, false);
+  const afterWithdraw = await service.completeVerifiedPhone("+919934456783", false, "en-IN", "cart-exit-popup");
+  assert.equal(afterWithdraw.marketingConsent, null);
+});
+
+test("Cart association enforces claim secret and isolates customer bags across accounts", async () => {
+  const service = new IdentityService(new MockOtpProvider("123456"));
+  const secret = "a".repeat(64);
+  service.upsertTestCart("cart-tok-1", secret, {
+    currencyCode: "INR",
+    totalAmount: 2499,
+    itemCount: 1,
+    lastActivityAt: new Date(),
+    items: [{ title: "Silk Saree", quantity: 1, unitPrice: 2499, imageUrl: null }],
+  });
+
+  const customerA = await service.completeVerifiedPhone("+919934456783", false, "en-IN");
+  const customerB = await service.completeVerifiedPhone("+919934456784", false, "en-IN");
+
+  // Wrong claim secret cannot claim the cart.
+  await service.claimCart(customerA.id, "cart-tok-1", "b".repeat(64));
+  assert.equal(await service.getActiveBag(customerA.id), null);
+
+  // Valid claim secret associates cart with Customer A only.
+  await service.claimCart(customerA.id, "cart-tok-1", secret);
+  assert.equal((await service.getActiveBag(customerA.id))?.itemCount, 1);
+  assert.equal(await service.getActiveBag(customerB.id), null);
+
+  // Switching account in the same browser with valid claim secret transfers ownership to Customer B.
+  await service.claimCart(customerB.id, "cart-tok-1", secret);
+  assert.equal(await service.getActiveBag(customerA.id), null);
+  assert.equal((await service.getActiveBag(customerB.id))?.itemCount, 1);
+});
+
+test("MSG91 widget verifier rejects malformed tokens before calling MSG91 and RLS migration secures all tables", async () => {
+  let called = false;
+  await assert.rejects(
+    () => verifyMsg91WidgetAccessToken("invalid token with spaces!", {
+      OTP_PROVIDER: "msg91-widget",
+      MSG91_WIDGET_ID: "w",
+      MSG91_WIDGET_TOKEN: "t",
+      MSG91_AUTH_KEY: "k",
+    }, async () => { called = true; return new Response("{}"); }),
+    /verification result is invalid/,
+  );
+  assert.equal(called, false);
+
+  const migration = await readFile(
+    new URL("../prisma/migrations/20261214120000_consent_text_and_rls_hardening/migration.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(migration, /ENABLE ROW LEVEL SECURITY/);
+  assert.match(migration, /REVOKE ALL ON TABLE/);
+  assert.match(migration, /MarketingConsent/);
+});
+
+test("widget-verify enforces allowed storefront origin and per-IP rate limiting while proxy.cart enforces claim secret", async () => {
+  const previousOrigin = process.env.STOREFRONT_ORIGIN;
+  process.env.STOREFRONT_ORIGIN = "https://www.fashionpur.com";
+  try {
+    const forbidden = await widgetVerifyAction({
+      request: new Request("https://account-staging.fashionpur.com/account/api/otp/widget-verify", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "content-type": "application/json" },
+        body: "{}",
+      }),
+    });
+    assert.equal(forbidden.status, 403);
+
+    let lastStatus = 0;
+    for (let i = 0; i < 21; i += 1) {
+      const res = await widgetVerifyAction({
+        request: new Request("https://account-staging.fashionpur.com/account/api/otp/widget-verify", {
+          method: "POST",
+          headers: { origin: "https://www.fashionpur.com", "x-forwarded-for": "198.51.100.42", "content-type": "application/json" },
+          body: JSON.stringify({ accessToken: "invalid token" }),
+        }),
+      });
+      lastStatus = res.status;
+    }
+    assert.equal(lastStatus, 429);
+  } finally {
+    if (previousOrigin === undefined) delete process.env.STOREFRONT_ORIGIN;
+    else process.env.STOREFRONT_ORIGIN = previousOrigin;
+  }
+
+  const proxySource = await readFile(new URL("../app/routes/proxy.cart.ts", import.meta.url), "utf8");
+  assert.match(proxySource, /timingSafeEqual/);
+  assert.match(proxySource, /status = lines\.length > 0 \? "active" : "cleared"/);
+  assert.match(proxySource, /authenticate\.public\.appProxy/);
+});
+
+test("storefront script executes cart exit-intent, 15s fallback, checkout cancellation, and 7-day suppression cleanly", async () => {
+  const stateSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
+  const scriptSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+
+  function runStorefrontSim(options: { pathname: string; authenticated: boolean; itemCount: number; dismissedUntil?: number }) {
+    const storage = new Map<string, string>();
+    if (options.dismissedUntil) storage.set("fashionpur_identity_popup_dismissed_until", String(options.dismissedUntil));
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+    let nextTimerId = 1;
+
+    class FakeElement {
+      tagName: string;
+      hidden = false;
+      disabled = false;
+      checked = false;
+      value = "";
+      textContent = "";
+      innerHTML = "";
+      className = "";
+      style: Record<string, string> = {};
+      dataset: Record<string, string> = {};
+      attributes = new Map<string, string>();
+      children: FakeElement[] = [];
+      localListeners = new Map<string, Array<(e: unknown) => void>>();
+      constructor(tag = "div") { this.tagName = tag.toUpperCase(); }
+      setAttribute(k: string, v: string) { this.attributes.set(k, v); }
+      getAttribute(k: string) { return this.attributes.get(k) ?? null; }
+      hasAttribute(k: string) { return this.attributes.has(k); }
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = this.localListeners.get(type) ?? [];
+        list.push(fn);
+        this.localListeners.set(type, list);
+      }
+      dispatch(type: string, event: Record<string, unknown> = {}) {
+        for (const fn of this.localListeners.get(type) ?? []) fn(event);
+      }
+      append(...nodes: FakeElement[]) { this.children.push(...nodes); }
+      after() {}
+      replaceChildren() {}
+      focus() {}
+      matches() { return false; }
+      contains() { return false; }
+      closest(sel: string) {
+        if (sel.includes("checkout") && this.attributes.has("data-is-checkout")) return this;
+        if (sel.includes("data-identity-login") && this.attributes.has("data-identity-login")) return this;
+        return null;
+      }
+      querySelector(sel: string) {
+        if (sel === "#fashionpur-otp-title") return titleEl;
+        if (sel === '[data-step="number"] .fashionpur-otp__intro') return introEl;
+        if (sel === ".fashionpur-otp__continue") return continueBtn;
+        if (sel === ".fashionpur-otp__phone") return phoneEl;
+        if (sel === ".fashionpur-otp__country") return countryEl;
+        if (sel === ".fashionpur-otp__code") return codeEl;
+        if (sel === ".fashionpur-otp__error") return errorEl;
+        if (sel === ".fashionpur-otp__consent") return consentLabelEl;
+        if (sel === ".fashionpur-otp__consent input") return consentInputEl;
+        if (sel === '[data-step="number"]') return numberStepEl;
+        if (sel === '[data-step="code"]') return codeStepEl;
+        if (sel === "[data-otp-destination]") return destEl;
+        if (sel === ".fashionpur-otp__change") return changeBtn;
+        if (sel === ".fashionpur-otp__close") return closeBtn;
+        if (sel === ".fashionpur-otp__dismiss") return dismissBtn;
+        if (sel === ".fashionpur-otp__terms") return null;
+        if (sel === "[data-identity-login]") return loginTriggerEl;
+        if (sel === "[data-identity-account]") return accountTriggerEl;
+        return null;
+      }
+      querySelectorAll(sel: string) {
+        if (sel === "#fashionpur-otp-countries option") return [indiaOption];
+        return [];
+      }
+    }
+
+    const hostEl = new FakeElement("fashionpur-identity");
+    hostEl.dataset = {
+      accountUrl: "https://account-staging.fashionpur.com",
+      cartEndpoint: "/apps/fashionpur-identity/cart",
+      returnTo: options.pathname,
+      delay: "15000",
+      country: "IN",
+      otpLength: "4",
+      cartPopupEnabled: "true",
+      cartPopupDesktop: "true",
+      cartPopupMobile: "true",
+      cartPopupExitIntent: "true",
+      cartPopupDismissDays: "7",
+      showWhatsappConsent: "true",
+    };
+    const modalEl = new FakeElement("section");
+    const titleEl = new FakeElement("h2");
+    const introEl = new FakeElement("p");
+    const continueBtn = new FakeElement("button");
+    const phoneEl = new FakeElement("input");
+    const countryEl = new FakeElement("input");
+    const codeEl = new FakeElement("input");
+    const errorEl = new FakeElement("p");
+    const consentLabelEl = new FakeElement("label");
+    const consentInputEl = new FakeElement("input");
+    const numberStepEl = new FakeElement("section");
+    const codeStepEl = new FakeElement("section");
+    const destEl = new FakeElement("p");
+    const changeBtn = new FakeElement("button");
+    const closeBtn = new FakeElement("button");
+    const dismissBtn = new FakeElement("button");
+    const loginTriggerEl = new FakeElement("button");
+    loginTriggerEl.setAttribute("data-identity-login", "");
+    const accountTriggerEl = new FakeElement("button");
+    const indiaOption = new FakeElement("option");
+    indiaOption.dataset = { code: "IN" };
+    indiaOption.value = "🇮🇳 India +91";
+
+    let createSectionCount = 0;
+    const documentObj = {
+      documentElement: new FakeElement("html"),
+      activeElement: null,
+      head: new FakeElement("head"),
+      body: new FakeElement("body"),
+      createElement(tag: string) {
+        if (tag === "section" && createSectionCount++ === 0) return modalEl;
+        return new FakeElement(tag);
+      },
+      getElementById() { return null; },
+      querySelector(sel: string) { return sel === "fashionpur-identity" ? hostEl : null; },
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+    };
+
+    const windowObj: Record<string, unknown> = {
+      innerWidth: 1280,
+      matchMedia: () => ({ matches: false }),
+      location: { pathname: options.pathname, search: "", origin: "https://www.fashionpur.com", assign() {} },
+      addEventListener() {},
+      fetch: async (url: string) => {
+        if (String(url).includes("/account/api/session")) {
+          return { ok: true, json: async () => ({ authenticated: options.authenticated }) };
+        }
+        if (String(url).includes("/cart.js")) {
+          return {
+            ok: true,
+            json: async () => ({
+              token: "cart-tok",
+              currency: "INR",
+              item_count: options.itemCount,
+              total_price: options.itemCount * 100000,
+              items: options.itemCount ? [{ variant_id: 1, title: "Saree", quantity: options.itemCount, final_price: 100000 }] : [],
+            }),
+          };
+        }
+        return { ok: true, status: 204, json: async () => ({}) };
+      },
+    };
+    windowObj.window = windowObj;
+    windowObj.document = documentObj;
+    windowObj.Element = FakeElement;
+    windowObj.HTMLElement = FakeElement;
+    windowObj.KeyboardEvent = class {};
+    windowObj.Request = class { url = ""; };
+    windowObj.URL = URL;
+    windowObj.URLSearchParams = URLSearchParams;
+    windowObj.navigator = { language: "en-IN" };
+    windowObj.crypto = { getRandomValues: (arr: Uint8Array) => arr.fill(7), randomUUID: () => "uuid-1" };
+    windowObj.localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => { storage.set(k, v); } };
+    windowObj.MutationObserver = class { observe() {} };
+    windowObj.setTimeout = (fn: () => void, ms: number) => {
+      const id = nextTimerId++;
+      timers.push({ fn, ms, cleared: false });
+      return id;
+    };
+    windowObj.clearTimeout = (id: number) => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+    windowObj.setInterval = () => 1;
+    windowObj.clearInterval = () => {};
+    windowObj.globalThis = windowObj;
+
+    vm.runInNewContext(stateSource, windowObj);
+    vm.runInNewContext(scriptSource, windowObj);
+    return {
+      modalEl,
+      titleEl,
+      continueBtn,
+      dismissBtn,
+      loginTriggerEl,
+      storage,
+      timers,
+      emitDoc(type: string, event: Record<string, unknown>) {
+        for (const fn of listeners.get(type) ?? []) fn(event);
+      },
+    };
+  }
+
+  // Case 1: Desktop exit-intent on non-empty /cart opens cart copy and Not now suppresses for 7 days.
+  const sim1 = runStorefrontSim({ pathname: "/cart", authenticated: false, itemCount: 1 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sim1.modalEl.hidden, true);
+  sim1.emitDoc("mouseout", { clientY: 3, relatedTarget: null });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sim1.modalEl.hidden, false);
+  assert.equal(sim1.titleEl.textContent, "Don't leave your favourites behind!");
+  assert.equal(sim1.continueBtn.textContent, "Continue with OTP");
+  sim1.dismissBtn.dispatch("click");
+  assert.equal(sim1.modalEl.hidden, true);
+  assert.ok(Number(sim1.storage.get("fashionpur_identity_popup_dismissed_until")) > Date.now() + 6 * 86400000);
+
+  // Case 2: Suppressed browser does NOT auto-open on exit intent, yet manual Sign in still works!
+  const sim2 = runStorefrontSim({ pathname: "/cart", authenticated: false, itemCount: 1, dismissedUntil: Date.now() + 86400000 });
+  await new Promise((r) => setTimeout(r, 20));
+  sim2.emitDoc("mouseout", { clientY: 2, relatedTarget: null });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sim2.modalEl.hidden, true);
+  sim2.emitDoc("click", { target: sim2.loginTriggerEl, preventDefault() {} });
+  assert.equal(sim2.modalEl.hidden, false);
+  assert.equal(sim2.titleEl.textContent, "Welcome to Fashionpur");
+
+  // Case 3: Empty cart and authenticated shopper never trigger cart popup; checkout click cancels timer.
+  const simEmpty = runStorefrontSim({ pathname: "/cart", authenticated: false, itemCount: 0 });
+  await new Promise((r) => setTimeout(r, 20));
+  simEmpty.emitDoc("mouseout", { clientY: 2, relatedTarget: null });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(simEmpty.modalEl.hidden, true);
+
+  const simAuth = runStorefrontSim({ pathname: "/cart", authenticated: true, itemCount: 2 });
+  await new Promise((r) => setTimeout(r, 20));
+  simAuth.emitDoc("mouseout", { clientY: 2, relatedTarget: null });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(simAuth.modalEl.hidden, true);
+
+  // Case 4: Clicking checkout/Magic Checkout cancels scheduled 15s timer and blocks exit-intent.
+  const simCheckout = runStorefrontSim({ pathname: "/cart", authenticated: false, itemCount: 1 });
+  await new Promise((r) => setTimeout(r, 20));
+  const checkoutTarget = Object.assign(Object.create(simCheckout.loginTriggerEl), {
+    attributes: new Map([["data-is-checkout", "1"]]),
+  });
+  simCheckout.emitDoc("click", { target: checkoutTarget, preventDefault() {} });
+  simCheckout.emitDoc("mouseout", { clientY: 2, relatedTarget: null });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(simCheckout.modalEl.hidden, true);
 });

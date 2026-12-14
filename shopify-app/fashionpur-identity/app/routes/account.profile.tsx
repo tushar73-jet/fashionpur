@@ -19,7 +19,7 @@ type ProfileLoaderData = {
     email: string | null;
     marketingConsent: {
       optedInAt: string;
-      source: "otp-login" | "profile";
+      source: "otp-login" | "cart-exit-popup" | "profile";
       policyVersion: string;
     } | null;
   };
@@ -299,7 +299,7 @@ export default function Profile() {
                   </label>
 
                   <label className="fp-field">
-                    <span className="fp-field-label">Email address <span className="fp-optional">(optional)</span></span>
+                    <span className="fp-field-label">Email address <span className="fp-optional">(optional, unverified)</span></span>
                     <input
                       name="email"
                       type="email"
@@ -446,7 +446,7 @@ export default function Profile() {
 
                 {profile.marketingConsent ? (
                   <p className="fp-muted">
-                    Consent recorded on {formatDate(profile.marketingConsent.optedInAt)} via {profile.marketingConsent.source === "otp-login" ? "OTP sign-in" : "profile settings"} (policy {profile.marketingConsent.policyVersion}).
+                    Consent recorded on {formatDate(profile.marketingConsent.optedInAt)} via {profile.marketingConsent.source === "otp-login" ? "OTP sign-in" : profile.marketingConsent.source === "cart-exit-popup" ? "cart exit popup" : "profile settings"} (policy {profile.marketingConsent.policyVersion}).
                   </p>
                 ) : (
                   <p className="fp-muted">You are currently not subscribed to promotional WhatsApp messages.</p>

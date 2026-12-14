@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import prisma from "../db.server";
-import type { CustomerBagSummary, CustomerIdentity, IdentityGateway } from "./identity.server";
+import type { ConsentSource, CustomerBagSummary, CustomerIdentity, IdentityGateway } from "./identity.server";
 import { normalizePhone } from "./identity.server";
 import type { OtpProvider } from "./otp.server";
 
@@ -12,9 +12,25 @@ const HANDOFF_TTL_MS = 2 * 60 * 1000;
 const hash = (value: string) => crypto.createHash("sha256").update(value).digest("hex");
 const token = () => crypto.randomBytes(32).toString("base64url");
 
-function toIdentity(customer: { id: string; phone: string; countryCode: string | null; dialingCode: string | null; locale: string | null; name: string | null; email: string | null; verifiedAt: Date; consents?: { status: string; source: string; policyVersion: string; capturedAt: Date; withdrawnAt: Date | null }[] }): CustomerIdentity {
+function normalizeConsentSource(source: string): ConsentSource {
+  if (source === "profile") return "profile";
+  if (source === "cart-exit-popup") return "cart-exit-popup";
+  return "otp-login";
+}
+
+function toIdentity(customer: { id: string; phone: string; countryCode: string | null; dialingCode: string | null; locale: string | null; name: string | null; email: string | null; verifiedAt: Date; consents?: { status: string; source: string; policyVersion: string; consentText?: string | null; capturedAt: Date; withdrawnAt: Date | null }[] }): CustomerIdentity {
   const active = customer.consents?.find((item) => item.status === "opted_in" && !item.withdrawnAt);
-  return { id: customer.id, phone: customer.phone, countryCode: customer.countryCode, dialingCode: customer.dialingCode, locale: customer.locale, name: customer.name, email: customer.email, verifiedAt: customer.verifiedAt, marketingConsent: active ? { optedInAt: active.capturedAt, source: active.source === "profile" ? "profile" : "otp-login", policyVersion: active.policyVersion } : null };
+  return {
+    id: customer.id,
+    phone: customer.phone,
+    countryCode: customer.countryCode,
+    dialingCode: customer.dialingCode,
+    locale: customer.locale,
+    name: customer.name,
+    email: customer.email,
+    verifiedAt: customer.verifiedAt,
+    marketingConsent: active ? { optedInAt: active.capturedAt, source: normalizeConsentSource(active.source), policyVersion: active.policyVersion, consentText: active.consentText ?? null } : null,
+  };
 }
 
 /** Persistent implementation used whenever DATABASE_URL is set. */
@@ -40,13 +56,31 @@ export class PrismaIdentityService implements IdentityGateway {
     return this.completeVerifiedPhone(phone.e164, consent, locale);
   }
 
-  async completeVerifiedPhone(phoneInput: string, consent: boolean, locale?: string | null) {
+  async completeVerifiedPhone(
+    phoneInput: string,
+    consent: boolean,
+    locale?: string | null,
+    consentSource: "otp-login" | "cart-exit-popup" = "otp-login",
+  ) {
     const phone = normalizePhone(phoneInput.trim().startsWith("+") ? phoneInput : `+${phoneInput}`);
     if (!phone) throw new Error("The verified mobile number is invalid.");
+    const source = consentSource === "cart-exit-popup" ? "cart-exit-popup" : "otp-login";
     const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const preferredLocale = locale?.trim().slice(0, 35) || null;
       const result = await tx.identityCustomer.upsert({ where: { phone: phone.e164 }, create: { id: crypto.randomUUID(), phone: phone.e164, countryCode: phone.countryCode, dialingCode: phone.dialingCode, locale: preferredLocale, verifiedAt: new Date() }, update: { verifiedAt: new Date(), countryCode: phone.countryCode, dialingCode: phone.dialingCode, ...(preferredLocale ? { locale: preferredLocale } : {}) } });
-      if (consent) await tx.marketingConsent.create({ data: { id: crypto.randomUUID(), customerId: result.id, channel: "whatsapp", status: "opted_in", source: "otp-login", policyVersion: "2026-11-19" } });
+      if (consent) {
+        await tx.marketingConsent.create({
+          data: {
+            id: crypto.randomUUID(),
+            customerId: result.id,
+            channel: "whatsapp",
+            status: "opted_in",
+            source,
+            policyVersion: "2026-11-19",
+            consentText: "Receive offers and updates on WhatsApp",
+          },
+        });
+      }
       return tx.identityCustomer.findUniqueOrThrow({ where: { id: result.id }, include: { consents: { orderBy: { capturedAt: "desc" } } } });
     });
     return toIdentity(customer);
@@ -96,15 +130,33 @@ export class PrismaIdentityService implements IdentityGateway {
 
   async updateMarketingConsent(identityId: string, optedIn: boolean) {
     const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      if (optedIn) await tx.marketingConsent.create({ data: { id: crypto.randomUUID(), customerId: identityId, channel: "whatsapp", status: "opted_in", source: "profile", policyVersion: "2026-11-19" } });
-      else await tx.marketingConsent.updateMany({ where: { customerId: identityId, channel: "whatsapp", status: "opted_in", withdrawnAt: null }, data: { status: "withdrawn", withdrawnAt: new Date() } });
+      if (optedIn) {
+        await tx.marketingConsent.create({
+          data: {
+            id: crypto.randomUUID(),
+            customerId: identityId,
+            channel: "whatsapp",
+            status: "opted_in",
+            source: "profile",
+            policyVersion: "2026-11-19",
+            consentText: "Receive Fashionpur offers & restocks on WhatsApp",
+          },
+        });
+      } else {
+        await tx.marketingConsent.updateMany({ where: { customerId: identityId, channel: "whatsapp", status: "opted_in", withdrawnAt: null }, data: { status: "withdrawn", withdrawnAt: new Date() } });
+      }
       return tx.identityCustomer.findUniqueOrThrow({ where: { id: identityId }, include: { consents: { orderBy: { capturedAt: "desc" } } } });
     });
     return toIdentity(customer);
   }
 
   async claimCart(identityId: string, cartToken: string | null, claimSecret: string | null) {
-    if (cartToken && claimSecret && claimSecret.length >= 32) await prisma.customerCart.updateMany({ where: { shopifyCartToken: cartToken, claimSecretHash: hash(claimSecret), customerId: null }, data: { customerId: identityId } });
+    if (cartToken && claimSecret && claimSecret.length >= 32) {
+      await prisma.customerCart.updateMany({
+        where: { shopifyCartToken: cartToken, claimSecretHash: hash(claimSecret), status: "active" },
+        data: { customerId: identityId },
+      });
+    }
   }
 
   async getActiveBag(identityId: string): Promise<CustomerBagSummary | null> {
