@@ -5,7 +5,7 @@
   const DEFAULT_LOGIN_HEADING = "Welcome to Fashionpur";
   const DEFAULT_LOGIN_DESCRIPTION = "Sign in or create your account";
   const DEFAULT_CART_HEADING = "Don't leave your favourites behind!";
-  const DEFAULT_CART_DESCRIPTION = "Log in to save your shopping cart and continue shopping anytime.";
+  const DEFAULT_CART_DESCRIPTION = "Log in to save your shopping bag and continue shopping anytime.";
 
   const digits = (value) => String(value ?? "").replace(/\D/g, "");
 
@@ -44,7 +44,7 @@
 
   function shouldTriggerCartPopup(state = {}) {
     if (!state.enabled) return false;
-    if (!state.isCartPage) return false;
+    if (!state.isCartPage && !state.allowDrawer) return false;
     if (!(Number(state.itemCount) > 0)) return false;
     if (state.authenticated) return false;
     if (state.suppressed) return false;

@@ -18,7 +18,7 @@
   data-cart-popup-exit-intent="{{ block.settings.cart_popup_exit_intent }}"
   data-cart-popup-dismiss-days="{{ block.settings.cart_popup_dismiss_days | default: 7 }}"
   data-cart-popup-heading="{{ block.settings.cart_popup_heading | default: "Don't leave your favourites behind!" | escape }}"
-  data-cart-popup-description="{{ block.settings.cart_popup_description | default: 'Log in to save your shopping cart and continue shopping anytime.' | escape }}"
+  data-cart-popup-description="{{ block.settings.cart_popup_description | default: 'Log in to save your shopping bag and continue shopping anytime.' | escape }}"
   data-show-whatsapp-consent="{{ block.settings.show_whatsapp_consent }}"
   {{ block.shopify_attributes }}
 >
@@ -47,7 +47,7 @@
     { "type": "range", "id": "cart_popup_delay_seconds", "label": "Cart popup fallback delay (seconds)", "min": 0, "max": 60, "step": 1, "default": 15 },
     { "type": "range", "id": "cart_popup_dismiss_days", "label": "Dismissal suppression (days)", "min": 1, "max": 30, "step": 1, "default": 7 },
     { "type": "text", "id": "cart_popup_heading", "label": "Cart popup heading", "default": "Don't leave your favourites behind!" },
-    { "type": "text", "id": "cart_popup_description", "label": "Cart popup description", "default": "Log in to save your shopping cart and continue shopping anytime." },
+    { "type": "text", "id": "cart_popup_description", "label": "Cart popup description", "default": "Log in to save your shopping bag and continue shopping anytime." },
     { "type": "checkbox", "id": "show_whatsapp_consent", "label": "Show WhatsApp consent checkbox", "default": true }
   ]
 }

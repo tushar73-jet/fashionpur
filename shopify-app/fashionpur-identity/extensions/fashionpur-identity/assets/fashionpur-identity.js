@@ -3,6 +3,9 @@
   const CHANNEL_NAME = "fashionpur_identity_sync";
   const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], a[href='/account/login'], a[href^='/account/login?'], .fp-mobile-nav a[href^='/account']";
   const CHECKOUT_CONTROL = "#checkout, [name='checkout'], .cart__checkout-button, a[href*='/checkout'], button[data-checkout], [id*='magic'], [class*='magic'], [id*='razorpay'], [class*='razorpay'], shopify-accelerated-checkout, shopify-accelerated-checkout-cart";
+  const CART_DRAWER_SELECTOR = "cart-drawer[open], cart-drawer.active, .cart-drawer.is-open, .cart-drawer.active, #CartDrawer.is-open, #CartDrawer.active";
+  const CART_CONTAINER_SELECTOR = "#main-cart-items, cart-items, cart-drawer, #CartDrawer, .cart-drawer, form[action*='/cart']";
+  const CART_REMOVE_CONTROL = "cart-remove-button a, cart-remove-button button, cart-remove-button, [data-cart-remove], a[href*='/cart/change'][href*='quantity=0']";
   const CAPTCHA_CONTAINER_ID = "fashionpur-msg91-captcha";
   const host = document.querySelector("fashionpur-identity");
   const popupState = window.FashionpurIdentityPopupState;
@@ -30,13 +33,16 @@
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
 
   let cart, requestId, phone, widgetConfig, widgetLoading, widgetInitializationError, captchaDirty = false;
-  let resendUntil = 0, resendCount = 0, resendTimer, storefrontAuthenticated = false, sessionChecked = false, otpState = "idle", opener;
+  let resendUntil = 0, resendCount = 0, resendTimer, storefrontAuthenticated = false, sessionChecked = false, authStatus = "checking", otpState = "idle", opener;
+  let sessionCheckInFlight = null, lastSessionCheckAt = 0, accountClickInFlight = false;
   let popupContext = "login", checkoutInProgress = false, autoTriggered = false, scheduledCartTimer = null, captureDebounceTimer = null;
+  let pendingAbandonedAction = null, bypassClickForElement = null, cartPageEnteredAt = Date.now();
   let lastSyncedSignature = "", syncInFlight = null;
   const cartClaimSecrets = new Map();
   const broadcast = typeof BroadcastChannel === "function" ? new BroadcastChannel(CHANNEL_NAME) : null;
 
   const isCartPage = () => /^\/cart\/?$/.test(location.pathname);
+  const isCartDrawerOpen = () => Boolean(document.querySelector?.(CART_DRAWER_SELECTOR));
   const isMobileViewport = () => Boolean(window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth < 768);
   const dismissalUntil = () => { try { return Number(localStorage.getItem(DISMISS) || 0); } catch { return 0; } };
   const isSuppressed = () => !testPopup && Date.now() < dismissalUntil();
@@ -182,9 +188,24 @@
   const dismiss = () => {
     clearInterval(resendTimer);
     cancelScheduledCartPopup();
+    const pending = pendingAbandonedAction;
+    pendingAbandonedAction = null;
     modal.hidden = true;
     persistDismissal();
     opener?.focus?.();
+    if (pending?.type === "remove" && pending.element?.isConnected !== false) {
+      const target = pending.element.matches?.("cart-remove-button")
+        ? (pending.element.querySelector?.("a, button") || pending.element)
+        : pending.element;
+      bypassClickForElement = target;
+      setTimeout(() => {
+        try { target.click?.(); } finally {
+          setTimeout(() => { if (bypassClickForElement === target) bypassClickForElement = null; }, 50);
+        }
+      }, 0);
+    } else if (pending?.type === "navigate" && pending.href) {
+      location.assign(pending.href);
+    }
   };
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   modal.querySelector(".fashionpur-otp__dismiss").addEventListener("click", dismiss);
@@ -344,6 +365,10 @@
       returnPath: effectiveReturnPath,
     });
     if (!result.handoffUrl) throw new Error("Fashionpur could not complete your secure sign-in. Please try again.");
+    pendingAbandonedAction = null;
+    storefrontAuthenticated = true;
+    authStatus = "authenticated";
+    sessionChecked = true;
     broadcast?.postMessage({ type: "authenticated" });
     return result;
   };
@@ -531,12 +556,13 @@
     return false;
   };
 
-  const canAutoTriggerCartPopup = () => sessionChecked && popupState.shouldTriggerCartPopup({
+  const canAutoTriggerCartPopup = ({ allowDrawer = false } = {}) => sessionChecked && popupState.shouldTriggerCartPopup({
     enabled: cartPopupEnabled,
     desktopEnabled: cartPopupDesktop,
     mobileEnabled: cartPopupMobile,
     isMobile: isMobileViewport(),
     isCartPage: isCartPage(),
+    allowDrawer: allowDrawer && isCartDrawerOpen(),
     itemCount: cartItemCount(),
     authenticated: storefrontAuthenticated,
     suppressed: isSuppressed(),
@@ -545,44 +571,178 @@
     autoTriggered,
   });
 
-  const triggerCartExitPopup = async () => {
+  const canInterceptAbandonedAction = ({ allowDrawer = false } = {}) => popupState.shouldTriggerCartPopup({
+    enabled: cartPopupEnabled,
+    desktopEnabled: cartPopupDesktop,
+    mobileEnabled: cartPopupMobile,
+    isMobile: isMobileViewport(),
+    isCartPage: isCartPage(),
+    allowDrawer,
+    itemCount: cartItemCount(),
+    authenticated: storefrontAuthenticated || !sessionChecked || authStatus === "checking",
+    suppressed: isSuppressed(),
+    popupOpen: !modal.hidden,
+    checkoutInProgress,
+    autoTriggered,
+  });
+
+  const triggerCartExitPopup = async ({ allowDrawer = false } = {}) => {
+    if (!sessionChecked) await refreshSession().catch(() => null);
     const latest = await capture();
     if (latest) cart = latest;
-    if (!canAutoTriggerCartPopup()) return;
+    if (!canAutoTriggerCartPopup({ allowDrawer })) return;
     autoTriggered = true;
     showPopup(null, "cart");
   };
 
-  const scheduleCartFallbackTimer = (waitMs = delay) => {
+  const scheduleCartFallbackTimer = (waitMs = null, { allowDrawer = false } = {}) => {
+    if (!cartPopupEnabled || (!isCartPage() && !allowDrawer)) return;
+    if (storefrontAuthenticated || isSuppressed() || checkoutInProgress || autoTriggered || !modal.hidden) return;
+    if (waitMs === null && scheduledCartTimer) return;
     cancelScheduledCartPopup();
-    if (!isCartPage() || !cartPopupEnabled) return;
+    const targetWait = waitMs === null ? Math.max(0, delay - (Date.now() - cartPageEnteredAt)) : waitMs;
     scheduledCartTimer = setTimeout(() => {
+      scheduledCartTimer = null;
       if (isBusyInteracting()) {
-        scheduleCartFallbackTimer(3000);
+        scheduleCartFallbackTimer(3000, { allowDrawer });
         return;
       }
-      triggerCartExitPopup();
-    }, waitMs);
+      triggerCartExitPopup({ allowDrawer });
+    }, targetWait);
   };
 
-  const openAccountOrLogin = () => capture().catch(() => null).finally(() => storefrontAuthenticated ? go() : showPopup(document.activeElement, "login"));
+  const applyAuthState = (session) => {
+    const loginTrigger = host.querySelector?.("[data-identity-login]");
+    const accountTrigger = host.querySelector?.("[data-identity-account]");
+    sessionChecked = true;
+    lastSessionCheckAt = Date.now();
+    if (session && session.authenticated === true) {
+      authStatus = "authenticated";
+      storefrontAuthenticated = true;
+      pendingAbandonedAction = null;
+      cancelScheduledCartPopup();
+      if (loginTrigger) loginTrigger.hidden = true;
+      if (accountTrigger) {
+        accountTrigger.style.display = "inline-block";
+        accountTrigger.textContent = session.name || session.maskedPhone || "My Account";
+      }
+      return true;
+    }
+    authStatus = session ? "unauthenticated" : "unavailable";
+    storefrontAuthenticated = false;
+    if (loginTrigger) loginTrigger.hidden = false;
+    if (accountTrigger) {
+      accountTrigger.style.display = "none";
+      accountTrigger.textContent = "My Account";
+    }
+    return false;
+  };
+
+  const refreshSession = ({ force = false } = {}) => {
+    if (!force && sessionCheckInFlight) return sessionCheckInFlight;
+    const url = new URL("/account/api/session", accountUrl).toString();
+    const req = fetch(url, { credentials: "include", cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => applyAuthState(data || null))
+      .catch(() => applyAuthState(null));
+    sessionCheckInFlight = req;
+    req.finally(() => { if (sessionCheckInFlight === req) sessionCheckInFlight = null; });
+    return req;
+  };
+
+  const openAccountOrLogin = async (trigger = document.activeElement) => {
+    if (accountClickInFlight) return;
+    accountClickInFlight = true;
+    try {
+      const [isAuth] = await Promise.all([
+        refreshSession({ force: true }),
+        capture().catch(() => null),
+      ]);
+      if (isAuth && storefrontAuthenticated) {
+        go();
+      } else {
+        showPopup(trigger, "login");
+      }
+    } finally {
+      accountClickInFlight = false;
+    }
+  };
+
+  const findCartRemoveControl = (target) => {
+    const direct = target.closest?.(CART_REMOVE_CONTROL);
+    if (direct && direct.closest?.(CART_CONTAINER_SELECTOR)) return direct;
+    const ariaRemove = target.closest?.("[aria-label*='Remove' i]");
+    if (ariaRemove && ariaRemove.closest?.(CART_CONTAINER_SELECTOR)) return ariaRemove;
+    const minus = target.closest?.("quantity-input button[name='minus']");
+    if (minus && minus.closest?.(CART_CONTAINER_SELECTOR)) {
+      const qtyInput = minus.closest("quantity-input")?.querySelector?.("input");
+      if (qtyInput && Number(qtyInput.value) <= 1) return minus;
+    }
+    return null;
+  };
 
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest(CHECKOUT_CONTROL)) {
+    const target = event.target;
+    if (bypassClickForElement && (target === bypassClickForElement || bypassClickForElement.contains?.(target) || target.closest?.("cart-remove-button") === bypassClickForElement)) {
+      bypassClickForElement = null;
+      return;
+    }
+    if (target.closest?.(CHECKOUT_CONTROL)) {
       checkoutInProgress = true;
+      pendingAbandonedAction = null;
       cancelScheduledCartPopup();
+      return;
+    }
+    const accountControl = target.closest?.(`[data-identity-login], [data-identity-account], ${ACCOUNT_CONTROL}`);
+    if (accountControl) {
+      event.preventDefault();
+      if (accountControl.hasAttribute?.("data-identity-account") || accountControl.matches?.(ACCOUNT_CONTROL)) {
+        openAccountOrLogin(accountControl);
+      } else {
+        capture().catch(() => null);
+        showPopup(accountControl, "login");
+      }
+      return;
+    }
+
+    const removeControl = findCartRemoveControl(target);
+    if (removeControl) {
+      const inDrawer = Boolean(removeControl.closest?.("cart-drawer, #CartDrawer, .cart-drawer"));
+      if (canInterceptAbandonedAction({ allowDrawer: inDrawer })) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        pendingAbandonedAction = { type: "remove", element: removeControl };
+        autoTriggered = true;
+        cancelScheduledCartPopup();
+        capture().catch(() => null);
+        showPopup(removeControl, "cart");
+      }
+      return;
+    }
+
+    if (isCartPage() && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      const link = target.closest?.("a[href]");
+      if (link && link.getAttribute?.("target") !== "_blank" && !link.hasAttribute?.("download")) {
+        const rawHref = link.getAttribute?.("href") || "";
+        if (rawHref && !rawHref.startsWith("#") && !/^(mailto|tel|javascript):/i.test(rawHref)) {
+          let destUrl;
+          try { destUrl = new URL(rawHref, location.origin || "https://www.fashionpur.com"); } catch { destUrl = null; }
+          if (destUrl && destUrl.origin === (location.origin || "https://www.fashionpur.com") && !/^\/cart\/?$/.test(destUrl.pathname) && !destUrl.pathname.startsWith("/cart/change") && !destUrl.pathname.startsWith("/checkout")) {
+            if (canInterceptAbandonedAction({ allowDrawer: false })) {
+              event.preventDefault();
+              pendingAbandonedAction = { type: "navigate", href: destUrl.toString() };
+              autoTriggered = true;
+              cancelScheduledCartPopup();
+              capture().catch(() => null);
+              showPopup(link, "cart");
+            }
+          }
+        }
+      }
     }
   }, true);
-
-  document.addEventListener("click", (event) => {
-    if (!(event.target instanceof Element)) return;
-    const target = event.target.closest(`[data-identity-login], [data-identity-account], ${ACCOUNT_CONTROL}`);
-    if (!target) return;
-    event.preventDefault();
-    if (target.hasAttribute("data-identity-account") || target.matches(ACCOUNT_CONTROL)) openAccountOrLogin();
-    else { capture().catch(() => null); showPopup(target, "login"); }
-  });
 
   document.addEventListener("submit", (event) => {
     if (!(event.target instanceof Element)) return;
@@ -625,6 +785,16 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") capture({ keepalive: true });
+    else if (Date.now() - lastSessionCheckAt > 5000) refreshSession();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event?.persisted) {
+      refreshSession({ force: true });
+      capture();
+    }
+  });
+  window.addEventListener("focus", () => {
+    if (Date.now() - lastSessionCheckAt > 5000) refreshSession();
   });
   window.addEventListener("pagehide", () => { capture({ keepalive: true }); });
   window.addEventListener("storage", (event) => {
@@ -634,36 +804,57 @@
     if (event.data?.type === "dismissed" && isSuppressed()) cancelScheduledCartPopup();
     if (event.data?.type === "cart_changed") scheduleCartCapture(400);
     if (event.data?.type === "authenticated") {
-      storefrontAuthenticated = true;
-      cancelScheduledCartPopup();
+      applyAuthState({ authenticated: true, maskedPhone: event.data.maskedPhone, name: event.data.name });
+    }
+    if (event.data?.type === "logged_out") {
+      applyAuthState({ authenticated: false });
     }
   });
 
   let wasDrawerOpen = false;
   new MutationObserver(() => {
-    const openDrawer = Boolean(document.querySelector("cart-drawer[open], .cart-drawer.is-open, #CartDrawer.is-open"));
-    if (openDrawer && !wasDrawerOpen) scheduleCartCapture(250);
+    const openDrawer = isCartDrawerOpen();
+    if (openDrawer && !wasDrawerOpen) {
+      capture().then(() => {
+        if (canAutoTriggerCartPopup({ allowDrawer: true })) {
+          cartPageEnteredAt = Date.now();
+          scheduleCartFallbackTimer(delay, { allowDrawer: true });
+        }
+      });
+    } else if (!openDrawer && wasDrawerOpen && !isCartPage()) {
+      cancelScheduledCartPopup();
+    }
     wasDrawerOpen = openDrawer;
   }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open", "class"] });
 
-  fetch(new URL("/account/api/session", accountUrl).toString(), { credentials: "include" }).then((response) => response.json()).then((session) => {
-    sessionChecked = true;
-    storefrontAuthenticated = session.authenticated === true;
-    if (storefrontAuthenticated) {
-      cancelScheduledCartPopup();
-      host.querySelector("[data-identity-login]").hidden = true;
-      const account = host.querySelector("[data-identity-account]");
-      account.style.display = "inline-block";
-      account.textContent = session.name || session.maskedPhone || "My Account";
-    } else if (isCartPage() && canAutoTriggerCartPopup()) {
+  const bootParams = new URLSearchParams(location.search);
+  const returnedFromLogout = bootParams.has("identity_logged_out");
+  const requestedLogin = bootParams.has("identity_login");
+  if (returnedFromLogout || requestedLogin) {
+    bootParams.delete("identity_logged_out");
+    bootParams.delete("identity_login");
+    const nextSearch = bootParams.toString();
+    try {
+      history?.replaceState?.(null, "", `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash || ""}`);
+    } catch { /* Ignore history restrictions. */ }
+    if (returnedFromLogout) {
+      applyAuthState({ authenticated: false });
+      broadcast?.postMessage({ type: "logged_out" });
+    }
+  }
+
+  refreshSession({ force: returnedFromLogout || requestedLogin }).then((isAuth) => {
+    if (requestedLogin && !isAuth && modal.hidden) {
+      showPopup(null, "login");
+    }
+    if (!isAuth && isCartPage() && cartItemCount() > 0 && canAutoTriggerCartPopup()) {
       scheduleCartFallbackTimer();
     }
-  }).catch(() => {
-    sessionChecked = true;
-    if (isCartPage() && canAutoTriggerCartPopup()) scheduleCartFallbackTimer();
   });
 
   capture().then(() => {
-    if (isCartPage() && canAutoTriggerCartPopup()) scheduleCartFallbackTimer();
+    if (isCartPage() && cartItemCount() > 0 && !storefrontAuthenticated && !isSuppressed() && !checkoutInProgress && !autoTriggered) {
+      scheduleCartFallbackTimer();
+    }
   });
 })();
