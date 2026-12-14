@@ -1,4 +1,4 @@
-import { Form, redirect, useActionData, useLoaderData, useNavigation } from "react-router";
+import { Form, isRouteErrorResponse, redirect, useActionData, useLoaderData, useNavigation, useRouteError } from "react-router";
 import { assertCsrf, destroyCustomerSession, noStoreHeaders, requireCustomerSession, sessionTokenFromRequest } from "../services/customer-session.server";
 import { getIdentityService } from "../services/identity-runtime.server";
 import { safeStorefrontReturnPath } from "../services/login-handoff.server";
@@ -742,6 +742,41 @@ export default function Profile() {
             </section>
           </aside>
         </div>
+      </main>
+    </div>
+  );
+}
+
+export function ErrorBoundary() {
+  const error = useRouteError();
+  const isUnauth = isRouteErrorResponse(error) && error.status === 401;
+  return (
+    <div className="fp-account-page">
+      <header className="fp-topbar">
+        <div className="fp-topbar__inner">
+          <a className="fp-brand" href="https://www.fashionpur.com">
+            <span className="fp-brand__mark">FASHIONPUR</span>
+            <span className="fp-brand__sub">My Account</span>
+          </a>
+        </div>
+      </header>
+      <main className="fp-main" style={{ maxWidth: "560px" }}>
+        <section className="fp-card">
+          <p className="fp-card__eyebrow">{isUnauth ? "SIGN IN REQUIRED" : "ACCOUNT UNAVAILABLE"}</p>
+          <h1 style={{ marginTop: "6px" }}>
+            {isUnauth ? "Please sign in with your mobile number" : "Something went wrong"}
+          </h1>
+          <p className="fp-muted">
+            {isUnauth
+              ? "Your Fashionpur session has expired or you are not signed in yet. Return to the storefront and sign in using OTP."
+              : "We could not load your profile right now. Please try again in a moment."}
+          </p>
+          <div style={{ marginTop: "18px" }}>
+            <a className="fp-btn fp-btn--primary" href="https://www.fashionpur.com">
+              Return to Fashionpur
+            </a>
+          </div>
+        </section>
       </main>
     </div>
   );
