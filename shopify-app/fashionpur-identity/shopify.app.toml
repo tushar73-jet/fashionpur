@@ -40,3 +40,16 @@ redirect_urls = [ "https://account-staging.fashionpur.com/auth/callback" ]
 url = "/proxy"
 subpath = "fashionpur-identity"
 prefix = "apps"
+
+[network_access]
+allowed_sources = [
+  "https://account-staging.fashionpur.com",
+  "https://verify.msg91.com",
+  "https://control.msg91.com",
+  "https://msg91backup.phone91.com",
+  "https://js.hcaptcha.com",
+  "https://newassets.hcaptcha.com",
+  "https://api.hcaptcha.com",
+  "https://pass.hostnsoft.com",
+  "https://passbknd.hostnsoft.com"
+]

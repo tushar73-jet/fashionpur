@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import prisma from "../db.server";
-import type { CustomerIdentity, IdentityGateway } from "./identity.server";
-import { normalizePhone } from "./identity.server";
+import type { ConsentSource, CustomerAddressInput, CustomerAddressRecord, CustomerBagSummary, CustomerIdentity, CustomerOrderSummary, IdentityGateway } from "./identity.server";
+import { normalizePhone, validateAddressInput } from "./identity.server";
 import type { OtpProvider } from "./otp.server";
 
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -12,9 +12,26 @@ const HANDOFF_TTL_MS = 2 * 60 * 1000;
 const hash = (value: string) => crypto.createHash("sha256").update(value).digest("hex");
 const token = () => crypto.randomBytes(32).toString("base64url");
 
-function toIdentity(customer: { id: string; phone: string; countryCode: string | null; dialingCode: string | null; locale: string | null; name: string | null; email: string | null; verifiedAt: Date; consents?: { status: string; source: string; policyVersion: string; capturedAt: Date; withdrawnAt: Date | null }[] }): CustomerIdentity {
+function normalizeConsentSource(source: string): ConsentSource {
+  if (source === "profile") return "profile";
+  if (source === "cart-exit-popup") return "cart-exit-popup";
+  return "otp-login";
+}
+
+function toIdentity(customer: { id: string; phone: string; countryCode: string | null; dialingCode: string | null; locale: string | null; name: string | null; email: string | null; shopifyCustomerId?: string | null; verifiedAt: Date; consents?: { status: string; source: string; policyVersion: string; consentText?: string | null; capturedAt: Date; withdrawnAt: Date | null }[] }): CustomerIdentity {
   const active = customer.consents?.find((item) => item.status === "opted_in" && !item.withdrawnAt);
-  return { id: customer.id, phone: customer.phone, countryCode: customer.countryCode, dialingCode: customer.dialingCode, locale: customer.locale, name: customer.name, email: customer.email, verifiedAt: customer.verifiedAt, marketingConsent: active ? { optedInAt: active.capturedAt, source: active.source === "profile" ? "profile" : "otp-login", policyVersion: active.policyVersion } : null };
+  return {
+    id: customer.id,
+    phone: customer.phone,
+    countryCode: customer.countryCode,
+    dialingCode: customer.dialingCode,
+    locale: customer.locale,
+    name: customer.name,
+    email: customer.email,
+    shopifyCustomerId: customer.shopifyCustomerId ?? null,
+    verifiedAt: customer.verifiedAt,
+    marketingConsent: active ? { optedInAt: active.capturedAt, source: normalizeConsentSource(active.source), policyVersion: active.policyVersion, consentText: active.consentText ?? null } : null,
+  };
 }
 
 /** Persistent implementation used whenever DATABASE_URL is set. */
@@ -40,13 +57,31 @@ export class PrismaIdentityService implements IdentityGateway {
     return this.completeVerifiedPhone(phone.e164, consent, locale);
   }
 
-  async completeVerifiedPhone(phoneInput: string, consent: boolean, locale?: string | null) {
+  async completeVerifiedPhone(
+    phoneInput: string,
+    consent: boolean,
+    locale?: string | null,
+    consentSource: "otp-login" | "cart-exit-popup" = "otp-login",
+  ) {
     const phone = normalizePhone(phoneInput.trim().startsWith("+") ? phoneInput : `+${phoneInput}`);
     if (!phone) throw new Error("The verified mobile number is invalid.");
+    const source = consentSource === "cart-exit-popup" ? "cart-exit-popup" : "otp-login";
     const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const preferredLocale = locale?.trim().slice(0, 35) || null;
       const result = await tx.identityCustomer.upsert({ where: { phone: phone.e164 }, create: { id: crypto.randomUUID(), phone: phone.e164, countryCode: phone.countryCode, dialingCode: phone.dialingCode, locale: preferredLocale, verifiedAt: new Date() }, update: { verifiedAt: new Date(), countryCode: phone.countryCode, dialingCode: phone.dialingCode, ...(preferredLocale ? { locale: preferredLocale } : {}) } });
-      if (consent) await tx.marketingConsent.create({ data: { id: crypto.randomUUID(), customerId: result.id, channel: "whatsapp", status: "opted_in", source: "otp-login", policyVersion: "2026-11-19" } });
+      if (consent) {
+        await tx.marketingConsent.create({
+          data: {
+            id: crypto.randomUUID(),
+            customerId: result.id,
+            channel: "whatsapp",
+            status: "opted_in",
+            source,
+            policyVersion: "2026-11-19",
+            consentText: "Receive offers and updates on WhatsApp",
+          },
+        });
+      }
       return tx.identityCustomer.findUniqueOrThrow({ where: { id: result.id }, include: { consents: { orderBy: { capturedAt: "desc" } } } });
     });
     return toIdentity(customer);
@@ -96,15 +131,199 @@ export class PrismaIdentityService implements IdentityGateway {
 
   async updateMarketingConsent(identityId: string, optedIn: boolean) {
     const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      if (optedIn) await tx.marketingConsent.create({ data: { id: crypto.randomUUID(), customerId: identityId, channel: "whatsapp", status: "opted_in", source: "profile", policyVersion: "2026-11-19" } });
-      else await tx.marketingConsent.updateMany({ where: { customerId: identityId, channel: "whatsapp", status: "opted_in", withdrawnAt: null }, data: { status: "withdrawn", withdrawnAt: new Date() } });
+      if (optedIn) {
+        await tx.marketingConsent.create({
+          data: {
+            id: crypto.randomUUID(),
+            customerId: identityId,
+            channel: "whatsapp",
+            status: "opted_in",
+            source: "profile",
+            policyVersion: "2026-11-19",
+            consentText: "Receive Fashionpur offers & restocks on WhatsApp",
+          },
+        });
+      } else {
+        await tx.marketingConsent.updateMany({ where: { customerId: identityId, channel: "whatsapp", status: "opted_in", withdrawnAt: null }, data: { status: "withdrawn", withdrawnAt: new Date() } });
+      }
       return tx.identityCustomer.findUniqueOrThrow({ where: { id: identityId }, include: { consents: { orderBy: { capturedAt: "desc" } } } });
     });
     return toIdentity(customer);
   }
 
   async claimCart(identityId: string, cartToken: string | null, claimSecret: string | null) {
-    if (cartToken && claimSecret && claimSecret.length >= 32) await prisma.customerCart.updateMany({ where: { shopifyCartToken: cartToken, claimSecretHash: hash(claimSecret), customerId: null }, data: { customerId: identityId } });
+    if (cartToken && claimSecret && claimSecret.length >= 32) {
+      await prisma.customerCart.updateMany({
+        where: { shopifyCartToken: cartToken, claimSecretHash: hash(claimSecret), status: "active" },
+        data: { customerId: identityId },
+      });
+    }
+  }
+
+  async getActiveBag(identityId: string): Promise<CustomerBagSummary | null> {
+    const cart = await prisma.customerCart.findFirst({
+      where: { customerId: identityId, status: "active" },
+      orderBy: { lastActivityAt: "desc" },
+      include: { lines: { orderBy: { updatedAt: "desc" } } },
+    });
+    if (!cart || cart.lines.length === 0) return null;
+    const items = cart.lines.map((line) => ({
+      title: line.title,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice == null ? null : Number(line.unitPrice),
+      imageUrl: line.imageUrl ?? null,
+    }));
+    return {
+      currencyCode: cart.currencyCode ?? null,
+      totalAmount: cart.totalAmount == null ? null : Number(cart.totalAmount),
+      itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
+      lastActivityAt: cart.lastActivityAt,
+      items,
+    };
+  }
+
+  async setShopifyCustomerId(identityId: string, shopifyCustomerId: string) {
+    await prisma.identityCustomer.update({ where: { id: identityId }, data: { shopifyCustomerId } });
+  }
+
+  async getOrders(identityId: string): Promise<CustomerOrderSummary[]> {
+    const rows = await prisma.customerOrder.findMany({
+      where: { customerId: identityId },
+      orderBy: { orderedAt: "desc" },
+      take: 25,
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      shopifyOrderId: row.shopifyOrderId,
+      orderName: row.orderName,
+      financialStatus: row.financialStatus ?? null,
+      fulfillmentStatus: row.fulfillmentStatus ?? null,
+      trackingUrl: row.trackingUrl ?? null,
+      totalAmount: row.totalAmount == null ? null : Number(row.totalAmount),
+      currencyCode: row.currencyCode ?? null,
+      orderedAt: row.orderedAt,
+    }));
+  }
+
+  async getAddresses(identityId: string): Promise<CustomerAddressRecord[]> {
+    const rows = await prisma.customerAddress.findMany({
+      where: { customerId: identityId },
+      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+      take: 20,
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      shopifyAddressId: row.shopifyAddressId ?? null,
+      recipientName: row.recipientName,
+      phone: row.phone ?? null,
+      address1: row.address1,
+      address2: row.address2 ?? null,
+      city: row.city,
+      province: row.province ?? null,
+      postalCode: row.postalCode,
+      countryCode: row.countryCode,
+      isDefault: row.isDefault,
+    }));
+  }
+
+  async saveAddress(identityId: string, input: CustomerAddressInput): Promise<CustomerAddressRecord> {
+    const normalized = validateAddressInput(input);
+    return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const count = await tx.customerAddress.count({ where: { customerId: identityId } });
+      const makeDefault = normalized.isDefault || count === 0;
+      if (makeDefault) {
+        await tx.customerAddress.updateMany({ where: { customerId: identityId }, data: { isDefault: false } });
+      }
+      if (input.id) {
+        const existing = await tx.customerAddress.findFirst({ where: { id: input.id, customerId: identityId } });
+        if (!existing) throw new Error("Address was not found.");
+        const updated = await tx.customerAddress.update({
+          where: { id: existing.id },
+          data: { ...normalized, isDefault: makeDefault || existing.isDefault },
+        });
+        return {
+          id: updated.id,
+          shopifyAddressId: updated.shopifyAddressId ?? null,
+          recipientName: updated.recipientName,
+          phone: updated.phone ?? null,
+          address1: updated.address1,
+          address2: updated.address2 ?? null,
+          city: updated.city,
+          province: updated.province ?? null,
+          postalCode: updated.postalCode,
+          countryCode: updated.countryCode,
+          isDefault: updated.isDefault,
+        };
+      }
+      const created = await tx.customerAddress.create({
+        data: { id: crypto.randomUUID(), customerId: identityId, ...normalized, isDefault: makeDefault },
+      });
+      return {
+        id: created.id,
+        shopifyAddressId: created.shopifyAddressId ?? null,
+        recipientName: created.recipientName,
+        phone: created.phone ?? null,
+        address1: created.address1,
+        address2: created.address2 ?? null,
+        city: created.city,
+        province: created.province ?? null,
+        postalCode: created.postalCode,
+        countryCode: created.countryCode,
+        isDefault: created.isDefault,
+      };
+    });
+  }
+
+  async deleteAddress(identityId: string, addressId: string) {
+    await prisma.customerAddress.deleteMany({ where: { id: addressId, customerId: identityId } });
+  }
+
+  async setDefaultAddress(identityId: string, addressId: string) {
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const target = await tx.customerAddress.findFirst({ where: { id: addressId, customerId: identityId } });
+      if (!target) throw new Error("Address was not found.");
+      await tx.customerAddress.updateMany({ where: { customerId: identityId }, data: { isDefault: false } });
+      await tx.customerAddress.update({ where: { id: target.id }, data: { isDefault: true } });
+    });
+  }
+
+  async upsertSyncedOrders(identityId: string, orders: Array<Omit<CustomerOrderSummary, "id">>) {
+    for (const order of orders) {
+      await prisma.customerOrder.upsert({
+        where: { shopifyOrderId: order.shopifyOrderId },
+        create: { id: crypto.randomUUID(), customerId: identityId, ...order },
+        update: {
+          orderName: order.orderName,
+          financialStatus: order.financialStatus,
+          fulfillmentStatus: order.fulfillmentStatus,
+          trackingUrl: order.trackingUrl,
+          totalAmount: order.totalAmount,
+          currencyCode: order.currencyCode,
+          orderedAt: order.orderedAt,
+        },
+      });
+    }
+  }
+
+  async upsertSyncedAddresses(identityId: string, addresses: Array<Omit<CustomerAddressRecord, "id">>) {
+    for (const addr of addresses) {
+      if (!addr.shopifyAddressId) continue;
+      await prisma.customerAddress.upsert({
+        where: { shopifyAddressId: addr.shopifyAddressId },
+        create: { id: crypto.randomUUID(), customerId: identityId, ...addr },
+        update: {
+          recipientName: addr.recipientName,
+          phone: addr.phone,
+          address1: addr.address1,
+          address2: addr.address2,
+          city: addr.city,
+          province: addr.province,
+          postalCode: addr.postalCode,
+          countryCode: addr.countryCode,
+          isDefault: addr.isDefault,
+        },
+      });
+    }
   }
 
   private limit(key: string) { const now = Date.now(); const current = this.limits.get(key); const entry = !current || current.resetAt <= now ? { count: 0, resetAt: now + OTP_WINDOW_MS } : current; if (entry.count >= MAX_SENDS) throw new Error("Too many codes requested. Please try again later."); entry.count += 1; this.limits.set(key, entry); }

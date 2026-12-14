@@ -1,5 +1,11 @@
 (() => {
   const DEFAULT_OTP_LENGTH = 4;
+  const DEFAULT_CART_DELAY_SECONDS = 15;
+  const DEFAULT_DISMISS_DAYS = 7;
+  const DEFAULT_LOGIN_HEADING = "Welcome to Fashionpur";
+  const DEFAULT_LOGIN_DESCRIPTION = "Sign in or create your account";
+  const DEFAULT_CART_HEADING = "Don't leave your favourites behind!";
+  const DEFAULT_CART_DESCRIPTION = "Log in to save your shopping cart and continue shopping anytime.";
 
   const digits = (value) => String(value ?? "").replace(/\D/g, "");
 
@@ -15,6 +21,53 @@
 
   function resetVerification() {
     return { stage: "number", requestId: null, phone: null, resendUntil: 0, consent: false, error: null };
+  }
+
+  function popupCopyForContext(context, options = {}) {
+    if (context === "cart") {
+      return {
+        heading: String(options.cartHeading || "").trim() || DEFAULT_CART_HEADING,
+        description: String(options.cartDescription || "").trim() || DEFAULT_CART_DESCRIPTION,
+        submitLabel: "Continue with OTP",
+        consentSource: "cart-exit-popup",
+        returnPathOverride: "/cart",
+      };
+    }
+    return {
+      heading: DEFAULT_LOGIN_HEADING,
+      description: DEFAULT_LOGIN_DESCRIPTION,
+      submitLabel: "Continue securely",
+      consentSource: "otp-login",
+      returnPathOverride: null,
+    };
+  }
+
+  function shouldTriggerCartPopup(state = {}) {
+    if (!state.enabled) return false;
+    if (!state.isCartPage) return false;
+    if (!(Number(state.itemCount) > 0)) return false;
+    if (state.authenticated) return false;
+    if (state.suppressed) return false;
+    if (state.popupOpen) return false;
+    if (state.checkoutInProgress) return false;
+    if (state.autoTriggered) return false;
+    return state.isMobile ? Boolean(state.mobileEnabled) : Boolean(state.desktopEnabled);
+  }
+
+  function isDesktopExitIntent(eventLike = {}) {
+    if (eventLike.hasRelatedTarget) return false;
+    if (eventLike.busyInteracting) return false;
+    const y = Number(eventLike.clientY);
+    return Number.isFinite(y) && y <= 12;
+  }
+
+  function cartSignature(cart) {
+    if (!cart || typeof cart !== "object" || !cart.token) return "";
+    const items = Array.isArray(cart.items) ? cart.items : [];
+    const lines = items
+      .map((item) => `${item?.variant_id ?? item?.id ?? ""}:${Number(item?.quantity ?? 0)}`)
+      .join(",");
+    return `${cart.token}|${Number(cart.item_count ?? items.length)}|${Number(cart.total_price ?? 0)}|${cart.currency ?? ""}|${lines}`;
   }
 
   function extractProviderError(reason, fallback = "MSG91 could not process this request.") {
@@ -69,10 +122,20 @@
 
   window.FashionpurIdentityPopupState = {
     DEFAULT_OTP_LENGTH,
+    DEFAULT_CART_DELAY_SECONDS,
+    DEFAULT_DISMISS_DAYS,
+    DEFAULT_LOGIN_HEADING,
+    DEFAULT_LOGIN_DESCRIPTION,
+    DEFAULT_CART_HEADING,
+    DEFAULT_CART_DESCRIPTION,
+    cartSignature,
     extractProviderError,
+    isDesktopExitIntent,
     isOtpCode,
     maskPhone,
+    popupCopyForContext,
     resetVerification,
     shopperError,
+    shouldTriggerCartPopup,
   };
 })();

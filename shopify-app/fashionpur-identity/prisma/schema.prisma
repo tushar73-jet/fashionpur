@@ -91,6 +91,7 @@ model MarketingConsent {
   status String
   source String
   policyVersion String
+  consentText String?
   capturedAt DateTime @default(now())
   withdrawnAt DateTime?
   @@index([customerId, channel, status])
