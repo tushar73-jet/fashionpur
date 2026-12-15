@@ -1,11 +1,12 @@
 (() => {
   const DISMISS = "fashionpur_identity_popup_dismissed_until";
+  const AUTH_HINT = "fashionpur_identity_auth_hint";
   const CHANNEL_NAME = "fashionpur_identity_sync";
   const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], a[href='/account/login'], a[href^='/account/login?'], .fp-mobile-nav a[href^='/account']";
   const CHECKOUT_CONTROL = "#checkout, [name='checkout'], .cart__checkout-button, a[href*='/checkout'], button[data-checkout], [id*='magic'], [class*='magic'], [id*='razorpay'], [class*='razorpay'], shopify-accelerated-checkout, shopify-accelerated-checkout-cart";
   const CART_DRAWER_SELECTOR = "cart-drawer[open], cart-drawer.active, .cart-drawer.is-open, .cart-drawer.active, #CartDrawer.is-open, #CartDrawer.active";
-  const CART_CONTAINER_SELECTOR = "#main-cart-items, cart-items, cart-drawer, #CartDrawer, .cart-drawer, form[action*='/cart']";
-  const CART_REMOVE_CONTROL = "cart-remove-button a, cart-remove-button button, cart-remove-button, [data-cart-remove], a[href*='/cart/change'][href*='quantity=0']";
+  const CART_CONTAINER_SELECTOR = "#main-cart-items, cart-items, cart-drawer, #CartDrawer, .cart-drawer, cart-notification, form[action*='/cart']";
+  const CART_REMOVE_CONTROL = "cart-remove-button a, cart-remove-button button, cart-remove-button, .cart-remove-button, [data-cart-remove], a[href*='/cart/change'][href*='quantity=0']";
   const CAPTCHA_CONTAINER_ID = "fashionpur-msg91-captcha";
   const host = document.querySelector("fashionpur-identity");
   const popupState = window.FashionpurIdentityPopupState;
@@ -36,8 +37,8 @@
   let resendUntil = 0, resendCount = 0, resendTimer, storefrontAuthenticated = false, sessionChecked = false, authStatus = "checking", otpState = "idle", opener;
   let sessionCheckInFlight = null, lastSessionCheckAt = 0, accountClickInFlight = false;
   let popupContext = "login", checkoutInProgress = false, autoTriggered = false, scheduledCartTimer = null, captureDebounceTimer = null;
-  let pendingAbandonedAction = null, bypassClickForElement = null, cartPageEnteredAt = Date.now();
-  let lastSyncedSignature = "", syncInFlight = null;
+  let pendingAbandonedAction = null, pendingAutoTrigger = null, bypassClickForElement = null, cartPageEnteredAt = Date.now(), sessionUnavailableRetries = 0;
+  let lastSyncedSignature = "", syncInFlight = null, cartReadInFlight = null;
   const cartClaimSecrets = new Map();
   const broadcast = typeof BroadcastChannel === "function" ? new BroadcastChannel(CHANNEL_NAME) : null;
 
@@ -46,7 +47,11 @@
   const isMobileViewport = () => Boolean(window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth < 768);
   const dismissalUntil = () => { try { return Number(localStorage.getItem(DISMISS) || 0); } catch { return 0; } };
   const isSuppressed = () => !testPopup && Date.now() < dismissalUntil();
+  const hasAuthHint = () => { try { return localStorage.getItem(AUTH_HINT) === "1"; } catch { return false; } };
+  const setAuthHint = (isAuth) => { try { if (isAuth) localStorage.setItem(AUTH_HINT, "1"); else localStorage.removeItem(AUTH_HINT); } catch { /* Ignore storage restrictions. */ } };
   const cartItemCount = (value = cart) => Number(value?.item_count ?? (Array.isArray(value?.items) ? value.items.reduce((sum, item) => sum + Number(item?.quantity || 0), 0) : 0));
+  const domCartItemCount = () => document.querySelectorAll?.("#main-cart-items .cart-item, cart-items .cart-item, cart-items tr[id^='CartItem-'], cart-drawer .cart-item, cart-remove-button, .cart-remove-button")?.length || 0;
+  const effectiveCartItemCount = () => cart ? cartItemCount(cart) : domCartItemCount();
 
   const secretFor = (token) => {
     if (cartClaimSecrets.has(token)) return cartClaimSecrets.get(token);
@@ -88,23 +93,36 @@
     if (res?.ok && signature) lastSyncedSignature = signature;
   };
 
-  const capture = async ({ force = false, keepalive = false } = {}) => {
-    if (!endpoint) return null;
-    if (syncInFlight && !force && !keepalive) return syncInFlight;
+  const readCart = async ({ keepalive = false } = {}) => {
+    if (cartReadInFlight && !keepalive) return cartReadInFlight;
     const run = (async () => {
       try {
         const response = await fetch("/cart.js", { credentials: "same-origin", cache: "no-store", keepalive });
         if (!response.ok) return null;
         cart = await response.json();
         if (cartItemCount(cart) <= 0) cancelScheduledCartPopup();
-        if (cart?.token) {
-          if (force) lastSyncedSignature = "";
-          await syncCartPayload(cart, { keepalive });
-        }
         return cart;
       } catch {
         return null;
       }
+    })();
+    if (!keepalive) {
+      cartReadInFlight = run;
+      run.finally(() => { if (cartReadInFlight === run) cartReadInFlight = null; });
+    }
+    return run;
+  };
+
+  const capture = async ({ force = false, keepalive = false } = {}) => {
+    if (!endpoint) return null;
+    if (syncInFlight && !force && !keepalive) return syncInFlight;
+    const run = (async () => {
+      const latest = await readCart({ keepalive });
+      if (latest?.token) {
+        if (force) lastSyncedSignature = "";
+        await syncCartPayload(latest, { keepalive });
+      }
+      return latest;
     })();
     if (!keepalive) {
       syncInFlight = run;
@@ -185,27 +203,33 @@
     broadcast?.postMessage({ type: "dismissed", until });
   };
 
-  const dismiss = () => {
-    clearInterval(resendTimer);
-    cancelScheduledCartPopup();
-    const pending = pendingAbandonedAction;
-    pendingAbandonedAction = null;
-    modal.hidden = true;
-    persistDismissal();
-    opener?.focus?.();
-    if (pending?.type === "remove" && pending.element?.isConnected !== false) {
-      const target = pending.element.matches?.("cart-remove-button")
-        ? (pending.element.querySelector?.("a, button") || pending.element)
-        : pending.element;
+  const replayAbandonedAction = (action) => {
+    if (!action) return;
+    if (action.type === "remove" && action.element?.isConnected !== false) {
+      const target = action.element.matches?.("cart-remove-button")
+        ? (action.element.querySelector?.("a, button") || action.element)
+        : action.element;
       bypassClickForElement = target;
       setTimeout(() => {
         try { target.click?.(); } finally {
           setTimeout(() => { if (bypassClickForElement === target) bypassClickForElement = null; }, 50);
         }
       }, 0);
-    } else if (pending?.type === "navigate" && pending.href) {
-      location.assign(pending.href);
+    } else if (action.type === "navigate" && action.href) {
+      location.assign(action.href);
     }
+  };
+
+  const dismiss = () => {
+    clearInterval(resendTimer);
+    cancelScheduledCartPopup();
+    pendingAutoTrigger = null;
+    const pending = pendingAbandonedAction;
+    pendingAbandonedAction = null;
+    modal.hidden = true;
+    if (popupContext === "cart") persistDismissal();
+    opener?.focus?.();
+    replayAbandonedAction(pending);
   };
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   modal.querySelector(".fashionpur-otp__dismiss").addEventListener("click", dismiss);
@@ -556,14 +580,14 @@
     return false;
   };
 
-  const canAutoTriggerCartPopup = ({ allowDrawer = false } = {}) => sessionChecked && popupState.shouldTriggerCartPopup({
+  const isPopupEligibleBase = ({ allowDrawer = false } = {}) => popupState.shouldTriggerCartPopup({
     enabled: cartPopupEnabled,
     desktopEnabled: cartPopupDesktop,
     mobileEnabled: cartPopupMobile,
     isMobile: isMobileViewport(),
     isCartPage: isCartPage(),
     allowDrawer: allowDrawer && isCartDrawerOpen(),
-    itemCount: cartItemCount(),
+    itemCount: effectiveCartItemCount(),
     authenticated: storefrontAuthenticated,
     suppressed: isSuppressed(),
     popupOpen: !modal.hidden,
@@ -571,28 +595,48 @@
     autoTriggered,
   });
 
-  const canInterceptAbandonedAction = ({ allowDrawer = false } = {}) => popupState.shouldTriggerCartPopup({
-    enabled: cartPopupEnabled,
-    desktopEnabled: cartPopupDesktop,
-    mobileEnabled: cartPopupMobile,
-    isMobile: isMobileViewport(),
-    isCartPage: isCartPage(),
-    allowDrawer,
-    itemCount: cartItemCount(),
-    authenticated: storefrontAuthenticated || !sessionChecked || authStatus === "checking",
-    suppressed: isSuppressed(),
-    popupOpen: !modal.hidden,
-    checkoutInProgress,
-    autoTriggered,
-  });
+  const canAutoTriggerCartPopup = ({ allowDrawer = false } = {}) => {
+    if (!isPopupEligibleBase({ allowDrawer })) return false;
+    if (sessionChecked) return authStatus !== "authenticated" && (authStatus === "unauthenticated" || !hasAuthHint());
+    return false;
+  };
+
+  const openCartExitPopup = ({ allowDrawer = false } = {}) => {
+    if (!isPopupEligibleBase({ allowDrawer })) return false;
+    autoTriggered = true;
+    pendingAutoTrigger = null;
+    cancelScheduledCartPopup();
+    capture().catch(() => null);
+    showPopup(null, "cart");
+    return true;
+  };
 
   const triggerCartExitPopup = async ({ allowDrawer = false } = {}) => {
-    if (!sessionChecked) await refreshSession().catch(() => null);
-    const latest = await capture();
-    if (latest) cart = latest;
-    if (!canAutoTriggerCartPopup({ allowDrawer })) return;
-    autoTriggered = true;
-    showPopup(null, "cart");
+    // Decouple popup eligibility from slow backend cart synchronization:
+    // read Shopify's edge /cart.js if needed, never await Render proxy sync.
+    if (!cart) await readCart().catch(() => null);
+    if (!isPopupEligibleBase({ allowDrawer })) return;
+
+    if (!sessionChecked || authStatus === "checking") {
+      pendingAutoTrigger = { allowDrawer };
+      await Promise.race([refreshSession(), pause(1500)]);
+      if (storefrontAuthenticated) {
+        pendingAutoTrigger = null;
+        return;
+      }
+      if (!sessionChecked && hasAuthHint()) {
+        // Returning authenticated shopper hint while Render wakes: wait for real session check.
+        return;
+      }
+      if (canAutoTriggerCartPopup({ allowDrawer }) || (!sessionChecked && !hasAuthHint())) {
+        openCartExitPopup({ allowDrawer });
+      }
+      return;
+    }
+
+    if (canAutoTriggerCartPopup({ allowDrawer })) {
+      openCartExitPopup({ allowDrawer });
+    }
   };
 
   const scheduleCartFallbackTimer = (waitMs = null, { allowDrawer = false } = {}) => {
@@ -619,8 +663,16 @@
     if (session && session.authenticated === true) {
       authStatus = "authenticated";
       storefrontAuthenticated = true;
+      sessionUnavailableRetries = 0;
+      setAuthHint(true);
+      const stalePendingAction = pendingAbandonedAction;
       pendingAbandonedAction = null;
+      pendingAutoTrigger = null;
       cancelScheduledCartPopup();
+      if (!modal.hidden && popupContext === "cart") {
+        modal.hidden = true;
+        replayAbandonedAction(stalePendingAction);
+      }
       if (loginTrigger) loginTrigger.hidden = true;
       if (accountTrigger) {
         accountTrigger.style.display = "inline-block";
@@ -630,10 +682,28 @@
     }
     authStatus = session ? "unauthenticated" : "unavailable";
     storefrontAuthenticated = false;
+    if (session) {
+      setAuthHint(false);
+      sessionUnavailableRetries = 0;
+    }
     if (loginTrigger) loginTrigger.hidden = false;
     if (accountTrigger) {
       accountTrigger.style.display = "none";
       accountTrigger.textContent = "My Account";
+    }
+    if (pendingAutoTrigger) {
+      const queued = pendingAutoTrigger;
+      if (session || !hasAuthHint()) {
+        pendingAutoTrigger = null;
+        openCartExitPopup(queued);
+      }
+    } else if (!autoTriggered && (session || !hasAuthHint())) {
+      if (isCartPage() && effectiveCartItemCount() > 0) scheduleCartFallbackTimer();
+      else if (isCartDrawerOpen() && effectiveCartItemCount() > 0) scheduleCartFallbackTimer(null, { allowDrawer: true });
+    }
+    if (!session && sessionUnavailableRetries < 1) {
+      sessionUnavailableRetries += 1;
+      setTimeout(() => { if (authStatus === "unavailable") refreshSession({ force: true }); }, 3000);
     }
     return false;
   };
@@ -641,7 +711,9 @@
   const refreshSession = ({ force = false } = {}) => {
     if (!force && sessionCheckInFlight) return sessionCheckInFlight;
     const url = new URL("/account/api/session", accountUrl).toString();
-    const req = fetch(url, { credentials: "include", cache: "no-store" })
+    const fetchOptions = { credentials: "include", cache: "no-store" };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") fetchOptions.signal = AbortSignal.timeout(12000);
+    const req = fetch(url, fetchOptions)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => applyAuthState(data || null))
       .catch(() => applyAuthState(null));
@@ -656,7 +728,7 @@
     try {
       const [isAuth] = await Promise.all([
         refreshSession({ force: true }),
-        capture().catch(() => null),
+        readCart().then((latest) => { if (latest?.token) syncCartPayload(latest).catch(() => null); }).catch(() => null),
       ]);
       if (isAuth && storefrontAuthenticated) {
         go();
@@ -681,6 +753,46 @@
     return null;
   };
 
+  const interceptAbandonedAction = async (triggerEl, action, { allowDrawer = false } = {}) => {
+    pendingAbandonedAction = action;
+    autoTriggered = true;
+    pendingAutoTrigger = null;
+    cancelScheduledCartPopup();
+    capture().catch(() => null);
+
+    if (sessionChecked) {
+      if (storefrontAuthenticated || (authStatus === "unavailable" && hasAuthHint())) {
+        const current = pendingAbandonedAction;
+        pendingAbandonedAction = null;
+        autoTriggered = false;
+        replayAbandonedAction(current);
+        return;
+      }
+      showPopup(triggerEl, "cart");
+      return;
+    }
+
+    const [isAuth] = await Promise.all([
+      Promise.race([refreshSession(), pause(1200).then(() => null)]),
+      !cart ? readCart().catch(() => null) : Promise.resolve(cart),
+    ]);
+    if (isAuth === true || storefrontAuthenticated || (!sessionChecked && hasAuthHint())) {
+      const current = pendingAbandonedAction;
+      pendingAbandonedAction = null;
+      autoTriggered = false;
+      replayAbandonedAction(current);
+      return;
+    }
+    if (!isPopupEligibleBase({ allowDrawer })) {
+      const current = pendingAbandonedAction;
+      pendingAbandonedAction = null;
+      autoTriggered = false;
+      replayAbandonedAction(current);
+      return;
+    }
+    showPopup(triggerEl, "cart");
+  };
+
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const target = event.target;
@@ -691,6 +803,7 @@
     if (target.closest?.(CHECKOUT_CONTROL)) {
       checkoutInProgress = true;
       pendingAbandonedAction = null;
+      pendingAutoTrigger = null;
       cancelScheduledCartPopup();
       return;
     }
@@ -709,15 +822,11 @@
     const removeControl = findCartRemoveControl(target);
     if (removeControl) {
       const inDrawer = Boolean(removeControl.closest?.("cart-drawer, #CartDrawer, .cart-drawer"));
-      if (canInterceptAbandonedAction({ allowDrawer: inDrawer })) {
+      if (isPopupEligibleBase({ allowDrawer: inDrawer }) && !(sessionChecked && storefrontAuthenticated)) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        pendingAbandonedAction = { type: "remove", element: removeControl };
-        autoTriggered = true;
-        cancelScheduledCartPopup();
-        capture().catch(() => null);
-        showPopup(removeControl, "cart");
+        interceptAbandonedAction(removeControl, { type: "remove", element: removeControl }, { allowDrawer: inDrawer });
       }
       return;
     }
@@ -730,13 +839,9 @@
           let destUrl;
           try { destUrl = new URL(rawHref, location.origin || "https://www.fashionpur.com"); } catch { destUrl = null; }
           if (destUrl && destUrl.origin === (location.origin || "https://www.fashionpur.com") && !/^\/cart\/?$/.test(destUrl.pathname) && !destUrl.pathname.startsWith("/cart/change") && !destUrl.pathname.startsWith("/checkout")) {
-            if (canInterceptAbandonedAction({ allowDrawer: false })) {
+            if (isPopupEligibleBase({ allowDrawer: false }) && !(sessionChecked && storefrontAuthenticated)) {
               event.preventDefault();
-              pendingAbandonedAction = { type: "navigate", href: destUrl.toString() };
-              autoTriggered = true;
-              cancelScheduledCartPopup();
-              capture().catch(() => null);
-              showPopup(link, "cart");
+              interceptAbandonedAction(link, { type: "navigate", href: destUrl.toString() }, { allowDrawer: false });
             }
           }
         }
@@ -763,7 +868,7 @@
       })) return;
       if (sessionChecked) {
         if (!canAutoTriggerCartPopup()) return;
-      } else if (storefrontAuthenticated || isSuppressed() || checkoutInProgress || autoTriggered || !modal.hidden) {
+      } else if (!isPopupEligibleBase()) {
         return;
       }
       cancelScheduledCartPopup();
@@ -819,11 +924,12 @@
   new MutationObserver(() => {
     const openDrawer = isCartDrawerOpen();
     if (openDrawer && !wasDrawerOpen) {
-      capture().then(() => {
-        if (canAutoTriggerCartPopup({ allowDrawer: true })) {
+      readCart().then(() => {
+        if (isPopupEligibleBase({ allowDrawer: true })) {
           cartPageEnteredAt = Date.now();
           scheduleCartFallbackTimer(delay, { allowDrawer: true });
         }
+        capture().catch(() => null);
       });
     } else if (!openDrawer && wasDrawerOpen && !isCartPage()) {
       cancelScheduledCartPopup();
@@ -842,6 +948,7 @@
       history?.replaceState?.(null, "", `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash || ""}`);
     } catch { /* Ignore history restrictions. */ }
     if (returnedFromLogout) {
+      setAuthHint(false);
       applyAuthState({ authenticated: false });
       broadcast?.postMessage({ type: "logged_out" });
     }
@@ -851,14 +958,15 @@
     if (requestedLogin && !isAuth && modal.hidden) {
       showPopup(null, "login");
     }
-    if (!isAuth && isCartPage() && cartItemCount() > 0 && canAutoTriggerCartPopup()) {
+    if (!isAuth && isCartPage() && effectiveCartItemCount() > 0 && canAutoTriggerCartPopup()) {
       scheduleCartFallbackTimer();
     }
   });
 
-  capture().then(() => {
-    if (isCartPage() && cartItemCount() > 0 && !storefrontAuthenticated && !isSuppressed() && !checkoutInProgress && !autoTriggered) {
+  readCart().then(() => {
+    if (isCartPage() && effectiveCartItemCount() > 0 && isPopupEligibleBase()) {
       scheduleCartFallbackTimer();
     }
+    capture().catch(() => null);
   });
 })();
