@@ -761,7 +761,11 @@
         hasRelatedTarget: Boolean(event.relatedTarget),
         busyInteracting: isBusyInteracting(),
       })) return;
-      if (!canAutoTriggerCartPopup()) return;
+      if (sessionChecked) {
+        if (!canAutoTriggerCartPopup()) return;
+      } else if (storefrontAuthenticated || isSuppressed() || checkoutInProgress || autoTriggered || !modal.hidden) {
+        return;
+      }
       cancelScheduledCartPopup();
       triggerCartExitPopup();
     });
