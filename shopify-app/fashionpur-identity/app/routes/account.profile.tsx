@@ -145,7 +145,25 @@ function syncStatusLabel(status: ShopifySyncStatus): string {
 
 export async function loader({ request }: { request: Request }) {
   const service = getIdentityService();
-  const { identity, csrfToken } = await requireCustomerSession(request, service);
+  let session;
+  try {
+    session = await requireCustomerSession(request, service);
+  } catch (error) {
+    if (error instanceof Response && error.status === 401) {
+      const accept = request.headers.get("accept") ?? "";
+      if (accept.includes("text/html")) {
+        const returnPath = safeStorefrontReturnPath(new URL(request.url).searchParams.get("return_to"));
+        const target = new URL("/", safeStorefrontOrigin());
+        target.searchParams.set("identity_login", "1");
+        if (returnPath !== "/") target.searchParams.set("return_to", returnPath);
+        const headers = noStoreHeaders();
+        headers.append("Set-Cookie", destroyCustomerSession());
+        return redirect(target.toString(), { headers });
+      }
+    }
+    throw error;
+  }
+  const { identity, csrfToken } = session;
 
   const syncResult = await Promise.race([
     syncIdentityWithShopify(identity, service),
@@ -220,18 +238,25 @@ export async function loader({ request }: { request: Request }) {
 
 export async function action({ request }: { request: Request }) {
   const service = getIdentityService();
-  const session = await requireCustomerSession(request, service);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const returnPath = safeStorefrontReturnPath(String(form.get("returnPath") ?? ""));
-  assertCsrf(String(form.get("csrf") ?? ""), session.csrfToken);
 
   if (intent === "logout") {
-    await service.destroySession(sessionTokenFromRequest(request));
+    const existingSession = await service.getSession(sessionTokenFromRequest(request));
+    if (existingSession) {
+      assertCsrf(String(form.get("csrf") ?? ""), existingSession.csrfToken);
+      await service.destroySession(sessionTokenFromRequest(request));
+    }
     const headers = noStoreHeaders();
     headers.append("Set-Cookie", destroyCustomerSession());
-    return redirect("/account/login", { headers });
+    const target = new URL("/", safeStorefrontOrigin());
+    target.searchParams.set("identity_logged_out", "1");
+    return redirect(target.toString(), { headers });
   }
+
+  const session = await requireCustomerSession(request, service);
+  assertCsrf(String(form.get("csrf") ?? ""), session.csrfToken);
 
   if (intent === "profile") {
     const name = String(form.get("name") ?? "");
@@ -338,7 +363,7 @@ export default function Profile() {
             <a className="fp-btn fp-btn--primary" href={continueShoppingUrl}>
               Continue shopping
             </a>
-            <Form method="post">
+            <Form method="post" reloadDocument>
               <input type="hidden" name="intent" value="logout" />
               <input type="hidden" name="csrf" value={csrfToken} />
               <input type="hidden" name="returnPath" value={returnPath} />
@@ -730,7 +755,7 @@ export default function Profile() {
                 <a className="fp-btn fp-btn--primary fp-btn--full" href={continueShoppingUrl}>
                   Continue shopping
                 </a>
-                <Form method="post">
+                <Form method="post" reloadDocument>
                   <input type="hidden" name="intent" value="logout" />
                   <input type="hidden" name="csrf" value={csrfToken} />
                   <input type="hidden" name="returnPath" value={returnPath} />

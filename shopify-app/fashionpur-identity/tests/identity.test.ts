@@ -122,6 +122,14 @@ test("the redesigned customer profile supports verified mobile, optional name/em
       (err: unknown) => err instanceof Response && err.status === 401,
     );
 
+    const htmlUnauthRes = await profileLoader({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", {
+        headers: { accept: "text/html,application/xhtml+xml" },
+      }),
+    });
+    assert.equal(htmlUnauthRes.status, 302);
+    assert.equal(htmlUnauthRes.headers.get("location"), "https://www.fashionpur.com/?identity_login=1");
+
     const loadRes = await profileLoader({
       request: new Request("https://account-staging.fashionpur.com/account/profile?return_to=%2Fcollections%2Fsarees&cart_token=secret-cart-token", {
         headers: { cookie },
@@ -212,7 +220,7 @@ test("the redesigned customer profile supports verified mobile, optional name/em
     assert.equal(addrRes.status, 302);
     assert.equal((await service.getAddresses(identity.id)).length, 1);
 
-    // Logout destroys session and clears cookie
+    // Logout destroys session, clears cookie, and redirects directly to storefront
     const logoutForm = new FormData();
     logoutForm.set("intent", "logout");
     logoutForm.set("csrf", session.csrfToken);
@@ -220,8 +228,19 @@ test("the redesigned customer profile supports verified mobile, optional name/em
       request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", headers: { cookie }, body: logoutForm }),
     });
     assert.equal(logoutRes.status, 302);
-    assert.equal(logoutRes.headers.get("location"), "/account/login");
+    assert.equal(logoutRes.headers.get("location"), "https://www.fashionpur.com/?identity_logged_out=1");
+    assert.match(logoutRes.headers.get("set-cookie") ?? "", /Max-Age=0/);
     assert.equal(await service.getSession(session.token), null);
+
+    // Clicking Logout from a stale/expired profile tab still clears dead cookies and returns cleanly to Fashionpur.com
+    const staleLogoutForm = new FormData();
+    staleLogoutForm.set("intent", "logout");
+    staleLogoutForm.set("csrf", "expired-csrf");
+    const staleLogoutRes = await profileAction({
+      request: new Request("https://account-staging.fashionpur.com/account/profile", { method: "POST", body: staleLogoutForm }),
+    });
+    assert.equal(staleLogoutRes.status, 302);
+    assert.equal(staleLogoutRes.headers.get("location"), "https://www.fashionpur.com/?identity_logged_out=1");
   } finally {
     delete globalStore.fashionpurIdentity;
     if (previousProvider === undefined) delete process.env.OTP_PROVIDER;
@@ -513,7 +532,7 @@ test("Phase 1 cart exit popup triggers, suppression, copy, and deduplication con
 
   const cartCopy = popup.popupCopyForContext("cart");
   assert.equal(cartCopy.heading, "Don't leave your favourites behind!");
-  assert.equal(cartCopy.description, "Log in to save your shopping cart and continue shopping anytime.");
+  assert.equal(cartCopy.description, "Log in to save your shopping bag and continue shopping anytime.");
   assert.equal(cartCopy.submitLabel, "Continue with OTP");
   assert.equal(cartCopy.consentSource, "cart-exit-popup");
   assert.equal(cartCopy.returnPathOverride, "/cart");
