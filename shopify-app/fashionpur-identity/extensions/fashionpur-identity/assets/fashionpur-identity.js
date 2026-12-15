@@ -580,7 +580,7 @@
     return false;
   };
 
-  const isPopupEligibleBase = ({ allowDrawer = false } = {}) => popupState.shouldTriggerCartPopup({
+  const isPopupEligibleBase = ({ allowDrawer = false, checkAutoTriggered = true } = {}) => popupState.shouldTriggerCartPopup({
     enabled: cartPopupEnabled,
     desktopEnabled: cartPopupDesktop,
     mobileEnabled: cartPopupMobile,
@@ -592,7 +592,7 @@
     suppressed: isSuppressed(),
     popupOpen: !modal.hidden,
     checkoutInProgress,
-    autoTriggered,
+    autoTriggered: checkAutoTriggered ? autoTriggered : false,
   });
 
   const canAutoTriggerCartPopup = ({ allowDrawer = false } = {}) => {
@@ -783,7 +783,7 @@
       replayAbandonedAction(current);
       return;
     }
-    if (!isPopupEligibleBase({ allowDrawer })) {
+    if (!isPopupEligibleBase({ allowDrawer, checkAutoTriggered: false })) {
       const current = pendingAbandonedAction;
       pendingAbandonedAction = null;
       autoTriggered = false;
