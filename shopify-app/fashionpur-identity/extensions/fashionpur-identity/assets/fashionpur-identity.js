@@ -1,5 +1,5 @@
 (() => {
-  const DISMISS = "fashionpur_identity_popup_dismissed_until";
+  const DISMISS = "fashionpur_identity_cart_dismissed_until_v2";
   const AUTH_HINT = "fashionpur_identity_auth_hint";
   const CHANNEL_NAME = "fashionpur_identity_sync";
   const ACCOUNT_CONTROL = "#customer_login_link, a[href='/account'], a[href^='/account?'], a[href='/account/login'], a[href^='/account/login?'], .fp-mobile-nav a[href^='/account']";

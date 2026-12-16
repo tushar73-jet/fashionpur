@@ -701,7 +701,7 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
 
   function runStorefrontSim(options: { pathname: string; authenticated: boolean; itemCount: number; dismissedUntil?: number }) {
     const storage = new Map<string, string>();
-    if (options.dismissedUntil) storage.set("fashionpur_identity_popup_dismissed_until", String(options.dismissedUntil));
+    if (options.dismissedUntil) storage.set("fashionpur_identity_cart_dismissed_until_v2", String(options.dismissedUntil));
     const listeners = new Map<string, Array<(e: unknown) => void>>();
     const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
     let nextTimerId = 1;
@@ -900,7 +900,7 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
   assert.equal(sim1.continueBtn.textContent, "Continue with OTP");
   sim1.dismissBtn.dispatch("click");
   assert.equal(sim1.modalEl.hidden, true);
-  assert.ok(Number(sim1.storage.get("fashionpur_identity_popup_dismissed_until")) > Date.now() + 6 * 86400000);
+  assert.ok(Number(sim1.storage.get("fashionpur_identity_cart_dismissed_until_v2")) > Date.now() + 6 * 86400000);
 
   // Case 2: Suppressed browser does NOT auto-open on exit intent, yet manual Sign in still works!
   const sim2 = runStorefrontSim({ pathname: "/cart", authenticated: false, itemCount: 1, dismissedUntil: Date.now() + 86400000 });
