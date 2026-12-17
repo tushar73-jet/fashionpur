@@ -4,13 +4,31 @@
   const DEFAULT_DISMISS_DAYS = 7;
   const DEFAULT_LOGIN_HEADING = "Welcome to Fashionpur";
   const DEFAULT_LOGIN_DESCRIPTION = "Sign in or create your account";
+  const NYKAA_LOGIN_HEADING = "Log in or sign up";
+  const NYKAA_LOGIN_DESCRIPTION = "Get personalised suggestions, offers & more";
   const DEFAULT_CART_HEADING = "Don't leave your favourites behind!";
   const DEFAULT_CART_DESCRIPTION = "Log in to save your shopping bag and continue shopping anytime.";
+  const NYKAA_CART_DESCRIPTION = "Log in to save your shopping bag & get personalised offers";
 
   const digits = (value) => String(value ?? "").replace(/\D/g, "");
 
   function isOtpCode(value, length = DEFAULT_OTP_LENGTH) {
     return new RegExp(`^\\d{${length}}$`).test(String(value).trim());
+  }
+
+  function isValidMobileForDialingCode(rawPhone, dialingCode = "+91") {
+    const raw = String(rawPhone ?? "").trim();
+    if (!raw) return false;
+    const onlyDigits = digits(raw);
+    const codeDigits = digits(dialingCode) || "91";
+    if (raw.startsWith("+")) {
+      if (raw.startsWith("+91")) return /^91[6-9]\d{9}$/.test(onlyDigits);
+      return /^\+\d{8,15}$/.test(`+${onlyDigits}`);
+    }
+    if (codeDigits === "91") {
+      return /^[6-9]\d{9}$/.test(onlyDigits);
+    }
+    return /^\d{7,15}$/.test(onlyDigits);
   }
 
   function maskPhone(phone, dialingCode) {
@@ -24,21 +42,54 @@
   }
 
   function popupCopyForContext(context, options = {}) {
+    const isNykaa = options.variant === "nykaa";
     if (context === "cart") {
       return {
         heading: String(options.cartHeading || "").trim() || DEFAULT_CART_HEADING,
-        description: String(options.cartDescription || "").trim() || DEFAULT_CART_DESCRIPTION,
-        submitLabel: "Continue with OTP",
+        description: String(options.cartDescription || "").trim() || (isNykaa ? NYKAA_CART_DESCRIPTION : DEFAULT_CART_DESCRIPTION),
+        submitLabel: isNykaa ? "Save my bag" : "Continue with OTP",
         consentSource: "cart-exit-popup",
         returnPathOverride: "/cart",
       };
     }
     return {
-      heading: DEFAULT_LOGIN_HEADING,
-      description: DEFAULT_LOGIN_DESCRIPTION,
-      submitLabel: "Continue securely",
+      heading: isNykaa ? NYKAA_LOGIN_HEADING : DEFAULT_LOGIN_HEADING,
+      description: isNykaa ? NYKAA_LOGIN_DESCRIPTION : DEFAULT_LOGIN_DESCRIPTION,
+      submitLabel: isNykaa ? "Get OTP" : "Continue securely",
       consentSource: "otp-login",
       returnPathOverride: null,
+    };
+  }
+
+  function formatCartItemsPreview(cart, maxItems = 4) {
+    const items = Array.isArray(cart?.items) ? cart.items : [];
+    const totalCount = Number(cart?.item_count ?? items.reduce((sum, item) => sum + Number(item?.quantity || 0), 0));
+    const totalPaise = Number(cart?.total_price ?? 0);
+    const currency = String(cart?.currency || "INR").toUpperCase();
+    const visible = items.slice(0, maxItems).map((item) => {
+      const rawImg = item?.featured_image?.url || item?.image || "";
+      let imageUrl = "";
+      if (typeof rawImg === "string" && rawImg.trim()) {
+        imageUrl = rawImg.startsWith("//") ? `https:${rawImg}` : rawImg;
+      }
+      return {
+        title: String(item?.product_title || item?.title || "Item"),
+        variantTitle: item?.variant_title && item.variant_title !== "Default Title" ? String(item.variant_title) : "",
+        quantity: Math.max(1, Number(item?.quantity || 1)),
+        imageUrl,
+      };
+    });
+    const overflowCount = Math.max(0, items.length - visible.length);
+    let formattedTotal = "";
+    if (Number.isFinite(totalPaise) && totalPaise > 0) {
+      const amount = Math.round(totalPaise / 100);
+      formattedTotal = currency === "INR" ? `₹${amount.toLocaleString("en-IN")}` : `${currency} ${amount}`;
+    }
+    return {
+      items: visible,
+      overflowCount,
+      itemCount: Number.isFinite(totalCount) ? totalCount : items.length,
+      formattedTotal,
     };
   }
 
@@ -126,12 +177,17 @@
     DEFAULT_DISMISS_DAYS,
     DEFAULT_LOGIN_HEADING,
     DEFAULT_LOGIN_DESCRIPTION,
+    NYKAA_LOGIN_HEADING,
+    NYKAA_LOGIN_DESCRIPTION,
     DEFAULT_CART_HEADING,
     DEFAULT_CART_DESCRIPTION,
+    NYKAA_CART_DESCRIPTION,
     cartSignature,
     extractProviderError,
+    formatCartItemsPreview,
     isDesktopExitIntent,
     isOtpCode,
+    isValidMobileForDialingCode,
     maskPhone,
     popupCopyForContext,
     resetVerification,

@@ -20,6 +20,8 @@
   data-cart-popup-heading="{{ block.settings.cart_popup_heading | default: "Don't leave your favourites behind!" | escape }}"
   data-cart-popup-description="{{ block.settings.cart_popup_description | default: 'Log in to save your shopping bag and continue shopping anytime.' | escape }}"
   data-show-whatsapp-consent="{{ block.settings.show_whatsapp_consent }}"
+  data-ui-variant="{% if block.settings.enable_nykaa_redesign %}nykaa{% else %}auto{% endif %}"
+  data-logo-url="{% if shop.brand.logo %}{{ shop.brand.logo | image_url: width: 280 }}{% endif %}"
   {{ block.shopify_attributes }}
 >
   <span class="fashionpur-identity__policies" hidden>
@@ -48,7 +50,8 @@
     { "type": "range", "id": "cart_popup_dismiss_days", "label": "Dismissal suppression (days)", "min": 1, "max": 30, "step": 1, "default": 7 },
     { "type": "text", "id": "cart_popup_heading", "label": "Cart popup heading", "default": "Don't leave your favourites behind!" },
     { "type": "text", "id": "cart_popup_description", "label": "Cart popup description", "default": "Log in to save your shopping bag and continue shopping anytime." },
-    { "type": "checkbox", "id": "show_whatsapp_consent", "label": "Show WhatsApp consent checkbox", "default": true }
+    { "type": "checkbox", "id": "show_whatsapp_consent", "label": "Show WhatsApp consent checkbox", "default": true },
+    { "type": "checkbox", "id": "enable_nykaa_redesign", "label": "Enable redesigned Nykaa-inspired popup on live theme", "default": false, "info": "Unpublished draft themes (like refined-vibe) automatically preview the redesign before live rollout." }
   ]
 }
 {% endschema %}

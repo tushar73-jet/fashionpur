@@ -32,8 +32,15 @@ async function popupStateContract() {
     extractProviderError(reason: unknown, fallback?: string): string;
     isDesktopExitIntent(eventLike: { clientY?: number; hasRelatedTarget?: boolean; busyInteracting?: boolean }): boolean;
     isOtpCode(value: string, length?: number): boolean;
+    isValidMobileForDialingCode(rawPhone: string, dialingCode?: string): boolean;
+    formatCartItemsPreview(cart: unknown, maxItems?: number): {
+      items: Array<{ title: string; variantTitle: string; quantity: number; imageUrl: string }>;
+      overflowCount: number;
+      itemCount: number;
+      formattedTotal: string;
+    };
     maskPhone(phone: string, dialingCode: string): string;
-    popupCopyForContext(context: string, options?: { cartHeading?: string; cartDescription?: string }): {
+    popupCopyForContext(context: string, options?: { cartHeading?: string; cartDescription?: string; variant?: string }): {
       heading: string;
       description: string;
       submitLabel: string;
@@ -1124,4 +1131,52 @@ test("widget-verify enforces single-use replay guard, expectedPhone binding, and
   const assetSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
   assert.match(assetSource, /maxResends/);
   assert.match(assetSource, /Resend limit reached/);
+});
+
+test("Nykaa-inspired popup validates mobile numbers, previews cart items, and gates auto rollout to draft themes", async () => {
+  const popup = await popupStateContract();
+
+  const loginCopy = popup.popupCopyForContext("login", { variant: "nykaa" });
+  assert.equal(loginCopy.heading, "Log in or sign up");
+  assert.equal(loginCopy.description, "Get personalised suggestions, offers & more");
+  assert.equal(loginCopy.submitLabel, "Get OTP");
+
+  const cartCopy = popup.popupCopyForContext("cart", { variant: "nykaa" });
+  assert.equal(cartCopy.heading, "Don't leave your favourites behind!");
+  assert.equal(cartCopy.submitLabel, "Save my bag");
+
+  assert.equal(popup.isValidMobileForDialingCode("", "+91"), false);
+  assert.equal(popup.isValidMobileForDialingCode("1234567890", "+91"), false);
+  assert.equal(popup.isValidMobileForDialingCode("987654321", "+91"), false);
+  assert.equal(popup.isValidMobileForDialingCode("9876543210", "+91"), true);
+  assert.equal(popup.isValidMobileForDialingCode("98765-43210", "+91"), true);
+  assert.equal(popup.isValidMobileForDialingCode("4155550134", "+1"), true);
+
+  const preview = popup.formatCartItemsPreview({
+    item_count: 5,
+    total_price: 459800,
+    currency: "INR",
+    items: [
+      { product_title: "Festive Kurta", quantity: 2, featured_image: { url: "//cdn.shopify.com/kurta.jpg" } },
+      { product_title: "Banarasi Saree", quantity: 1, image: "https://cdn.shopify.com/saree.jpg" },
+      { product_title: "Anarkali", quantity: 1 },
+      { product_title: "Lehenga", quantity: 1 },
+      { product_title: "Jhumka", quantity: 1 },
+    ],
+  }, 4);
+  assert.equal(preview.items.length, 4);
+  assert.equal(preview.overflowCount, 1);
+  assert.equal(preview.itemCount, 5);
+  assert.equal(preview.items[0].imageUrl, "https://cdn.shopify.com/kurta.jpg");
+  assert.equal(preview.formattedTotal, "₹4,598");
+
+  const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");
+  assert.match(liquid, /enable_nykaa_redesign/);
+  assert.match(liquid, /data-ui-variant=/);
+  assert.match(liquid, /data-logo-url=/);
+
+  const css = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.css", import.meta.url), "utf8");
+  assert.match(css, /\[data-ui-variant="nykaa"\]/);
+  assert.match(css, /\.fashionpur-otp__digits/);
+  assert.match(css, /\.fashionpur-otp__cart-strip/);
 });
