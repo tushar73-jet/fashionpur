@@ -33,8 +33,10 @@ services:
       - key: DIRECT_URL
         sync: false
       - key: OTP_PROVIDER
-        value: msg91
-      - key: MSG91_AUTH_KEY
+        value: msg91-widget
+      - key: MSG91_WIDGET_ID
         sync: false
-      - key: MSG91_TEMPLATE_ID
+      - key: MSG91_WIDGET_TOKEN
+        sync: false
+      - key: MSG91_AUTH_KEY
         sync: false

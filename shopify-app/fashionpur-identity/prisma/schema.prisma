@@ -127,10 +127,13 @@ model CustomerCart {
   totalAmount Decimal? @db.Decimal(12,2)
   status String @default("active")
   lastActivityAt DateTime @default(now())
+  snapshotAt DateTime?
   recoveredAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   lines CustomerCartLine[]
+  removedLines CustomerCartRemovedLine[]
+  reminders CartRecoveryReminder[]
   @@index([customerId, status])
   @@index([lastActivityAt])
 }
@@ -140,13 +143,48 @@ model CustomerCartLine {
   cartId String
   cart CustomerCart @relation(fields: [cartId], references: [id], onDelete: Cascade)
   variantId String
+  // Nullable during the rolling deployment while the old backend still writes
+  // rows without a Shopify line-item key. Tighten only after old instances end.
+  lineKey String?
   productId String?
   title String
   quantity Int
   unitPrice Decimal? @db.Decimal(12,2)
   imageUrl String?
   updatedAt DateTime @updatedAt
-  @@unique([cartId, variantId])
+  @@unique([cartId, lineKey])
+}
+
+// Snapshot deliberately survives an empty cart. It is only recovery metadata;
+// no sender consumes it in this release.
+model CustomerCartRemovedLine {
+  id String @id @default(uuid())
+  cartId String
+  cart CustomerCart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variantId String
+  productId String?
+  title String
+  quantity Int
+  unitPrice Decimal? @db.Decimal(12,2)
+  imageUrl String?
+  removedAt DateTime @default(now())
+  @@index([cartId, removedAt])
+}
+
+model CartRecoveryReminder {
+  id String @id @default(uuid())
+  cartId String
+  cart CustomerCart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  kind String
+  status String @default("pending")
+  scheduledFor DateTime?
+  cancelledAt DateTime?
+  cancelReason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([cartId, status])
+  @@index([status, scheduledFor])
+  @@unique([cartId, kind])
 }
 
 model CustomerOrder {

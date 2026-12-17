@@ -32,8 +32,15 @@ async function popupStateContract() {
     extractProviderError(reason: unknown, fallback?: string): string;
     isDesktopExitIntent(eventLike: { clientY?: number; hasRelatedTarget?: boolean; busyInteracting?: boolean }): boolean;
     isOtpCode(value: string, length?: number): boolean;
+    isValidMobileForDialingCode(rawPhone: string, dialingCode?: string): boolean;
+    formatCartItemsPreview(cart: unknown, maxItems?: number): {
+      items: Array<{ title: string; variantTitle: string; quantity: number; imageUrl: string }>;
+      overflowCount: number;
+      itemCount: number;
+      formattedTotal: string;
+    };
     maskPhone(phone: string, dialingCode: string): string;
-    popupCopyForContext(context: string, options?: { cartHeading?: string; cartDescription?: string }): {
+    popupCopyForContext(context: string, options?: { cartHeading?: string; cartDescription?: string; variant?: string }): {
       heading: string;
       description: string;
       submitLabel: string;
@@ -701,7 +708,7 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
 
   function runStorefrontSim(options: { pathname: string; authenticated: boolean; itemCount: number; dismissedUntil?: number }) {
     const storage = new Map<string, string>();
-    if (options.dismissedUntil) storage.set("fashionpur_identity_popup_dismissed_until", String(options.dismissedUntil));
+    if (options.dismissedUntil) storage.set("fashionpur_identity_cart_dismissed_until_v2", String(options.dismissedUntil));
     const listeners = new Map<string, Array<(e: unknown) => void>>();
     const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
     let nextTimerId = 1;
@@ -900,7 +907,7 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
   assert.equal(sim1.continueBtn.textContent, "Continue with OTP");
   sim1.dismissBtn.dispatch("click");
   assert.equal(sim1.modalEl.hidden, true);
-  assert.ok(Number(sim1.storage.get("fashionpur_identity_popup_dismissed_until")) > Date.now() + 6 * 86400000);
+  assert.ok(Number(sim1.storage.get("fashionpur_identity_cart_dismissed_until_v2")) > Date.now() + 6 * 86400000);
 
   // Case 2: Suppressed browser does NOT auto-open on exit intent, yet manual Sign in still works!
   const sim2 = runStorefrontSim({ pathname: "/cart", authenticated: false, itemCount: 1, dismissedUntil: Date.now() + 86400000 });
@@ -935,6 +942,33 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
   simCheckout.emitDoc("mouseout", { clientY: 2, relatedTarget: null });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(simCheckout.modalEl.hidden, true);
+});
+
+test("cart-removal flow bypasses abandonment suppression and replays only after a snapshot attempt", async () => {
+  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+  const stateSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
+
+  assert.match(stateSource, /context === "removal"/);
+  assert.match(stateSource, /DEFAULT_REMOVAL_HEADING/);
+  assert.match(source, /const isRemovalPopupEligible/);
+  assert.doesNotMatch(source.match(/const isRemovalPopupEligible[\s\S]*?\n {2}\);/)?.[0] ?? "", /isSuppressed/);
+  assert.match(source, /pendingAbandonedAction\?\.type === "remove"/);
+  assert.match(source, /Promise\.race\(\[capture\(\{ force: true \}\), pause\(1200\)\]\)/);
+  assert.match(source, /removal\.popup_failed/);
+});
+
+test("recovery foundation retains removed lines, deduplicates waiting work, and cancels it on order completion", async () => {
+  const proxySource = await readFile(new URL("../app/routes/proxy.cart.ts", import.meta.url), "utf8");
+  const webhookSource = await readFile(new URL("../app/services/shopify-order-webhook.server.ts", import.meta.url), "utf8");
+  const schemaSource = await readFile(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
+
+  assert.match(proxySource, /customerCartRemovedLine\.createMany/);
+  assert.match(proxySource, /cartRecoveryReminder\.upsert/);
+  assert.match(proxySource, /awaiting_eligibility/);
+  assert.match(webhookSource, /cancelReason: "order_completed"/);
+  assert.match(webhookSource, /shopifyCartToken: payload\.cart_token/);
+  assert.match(webhookSource, /status: \{ not: "cancelled" \}/);
+  assert.match(schemaSource, /@@unique\(\[cartId, kind\]\)/);
 });
 
 test("Shopify customer sync prevents ambiguous takeover, syncs unique matches, creates new customers, and handles missing scopes", async () => {
@@ -1124,4 +1158,52 @@ test("widget-verify enforces single-use replay guard, expectedPhone binding, and
   const assetSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
   assert.match(assetSource, /maxResends/);
   assert.match(assetSource, /Resend limit reached/);
+});
+
+test("Nykaa-inspired popup validates mobile numbers, previews cart items, and gates auto rollout to draft themes", async () => {
+  const popup = await popupStateContract();
+
+  const loginCopy = popup.popupCopyForContext("login", { variant: "nykaa" });
+  assert.equal(loginCopy.heading, "Log in or sign up");
+  assert.equal(loginCopy.description, "Get personalised suggestions, offers & more");
+  assert.equal(loginCopy.submitLabel, "Get OTP");
+
+  const cartCopy = popup.popupCopyForContext("cart", { variant: "nykaa" });
+  assert.equal(cartCopy.heading, "Don't leave your favourites behind!");
+  assert.equal(cartCopy.submitLabel, "Save my bag");
+
+  assert.equal(popup.isValidMobileForDialingCode("", "+91"), false);
+  assert.equal(popup.isValidMobileForDialingCode("1234567890", "+91"), false);
+  assert.equal(popup.isValidMobileForDialingCode("987654321", "+91"), false);
+  assert.equal(popup.isValidMobileForDialingCode("9876543210", "+91"), true);
+  assert.equal(popup.isValidMobileForDialingCode("98765-43210", "+91"), true);
+  assert.equal(popup.isValidMobileForDialingCode("4155550134", "+1"), true);
+
+  const preview = popup.formatCartItemsPreview({
+    item_count: 5,
+    total_price: 459800,
+    currency: "INR",
+    items: [
+      { product_title: "Festive Kurta", quantity: 2, featured_image: { url: "//cdn.shopify.com/kurta.jpg" } },
+      { product_title: "Banarasi Saree", quantity: 1, image: "https://cdn.shopify.com/saree.jpg" },
+      { product_title: "Anarkali", quantity: 1 },
+      { product_title: "Lehenga", quantity: 1 },
+      { product_title: "Jhumka", quantity: 1 },
+    ],
+  }, 4);
+  assert.equal(preview.items.length, 4);
+  assert.equal(preview.overflowCount, 1);
+  assert.equal(preview.itemCount, 5);
+  assert.equal(preview.items[0].imageUrl, "https://cdn.shopify.com/kurta.jpg");
+  assert.equal(preview.formattedTotal, "₹4,598");
+
+  const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");
+  assert.match(liquid, /enable_nykaa_redesign/);
+  assert.match(liquid, /data-ui-variant=/);
+  assert.match(liquid, /data-logo-url=/);
+
+  const css = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.css", import.meta.url), "utf8");
+  assert.match(css, /\[data-ui-variant="nykaa"\]/);
+  assert.match(css, /\.fashionpur-otp__digits/);
+  assert.match(css, /\.fashionpur-otp__cart-strip/);
 });
