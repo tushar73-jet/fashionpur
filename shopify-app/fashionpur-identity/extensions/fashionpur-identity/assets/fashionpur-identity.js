@@ -273,7 +273,7 @@
 
   const renderCartPreview = () => {
     if (!cartStrip) return;
-    if ((popupContext !== "cart" && popupContext !== "removal") || (!isNykaaUi && popupContext !== "removal")) {
+    if ((popupContext === "cart" && !isNykaaUi) || (popupContext !== "cart" && popupContext !== "removal")) {
       cartStrip.hidden = true;
       cartStrip.replaceChildren();
       return;
@@ -362,7 +362,7 @@
     introCopy.textContent = copy.description;
     if (consentLabel) consentLabel.hidden = popupContext === "saved" || !showWhatsappConsent;
     if (notNowBtn) {
-      notNowBtn.hidden = popupContext === "login";
+      notNowBtn.hidden = popupContext === "saved" ? false : (isNykaaUi ? popupContext !== "cart" : popupContext === "login");
       notNowBtn.textContent = popupContext === "saved" ? "Leave bag saved" : "Not now";
     }
     renderCartPreview();
