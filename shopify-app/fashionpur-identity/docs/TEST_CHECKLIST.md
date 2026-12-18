@@ -12,7 +12,7 @@
 ## Staging customer flow
 
 - [ ] On desktop and mobile, the popup opens on the unpublished `Magic Checkout - Copy of NEW COLOR DESIGN` theme only.
-- [ ] The number step shows a clear Fashionpur sign-in action, country/dialing-code input, an optional unchecked WhatsApp checkbox, policy copy, and a dismiss option.
+- [ ] The number step shows the exact WhatsApp notice before an OTP can be requested, with no WhatsApp consent checkbox, alongside policy copy and a dismiss option.
 - [ ] The code step masks the mobile number, accepts exactly four digits, offers Change, and displays a resend cooldown.
 - [ ] Change clears the prior OTP request and permits a different number.
 - [ ] Resend issues a fresh OTP only after the cooldown.
@@ -23,7 +23,8 @@
 
 ## Data, cart, and compatibility
 
-- [ ] A consented login records opt-in evidence; an unchecked login records no WhatsApp marketing consent.
+- [ ] A verified login records the exact notice text, source, timestamp and consent version. Verify a prior profile opt-out remains withdrawn after another login.
+- [ ] Keep WhatsApp marketing automation disabled until MSG91 and Meta consent policy/configuration have been confirmed by Fashionpur.
 - [ ] Session persistence survives a server restart and database persistence is verified against staging Supabase.
 - [ ] The cart stays present across login and is associated only with the verified Identity customer.
 - [ ] Confirm whether the Identity session also signs into Shopify native customer accounts. Record the result; do not claim compatibility without this test.

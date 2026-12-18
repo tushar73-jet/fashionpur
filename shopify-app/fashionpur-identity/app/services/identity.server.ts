@@ -4,6 +4,11 @@ import type { OtpProvider } from "./otp.server";
 
 export type ConsentSource = "otp-login" | "cart-exit-popup" | "profile";
 
+// Keep this text and version together. The server, rather than a browser-supplied
+// value, is the source of truth for the evidence written after OTP verification.
+export const LOGIN_WHATSAPP_NOTICE = "By continuing, you agree to receive Fashionpur cart reminders and offers on WhatsApp. You can opt out anytime.";
+export const LOGIN_WHATSAPP_CONSENT_VERSION = "2026-12-18-login-whatsapp-notice-v1";
+
 export type ConsentEvidence = {
   optedInAt: Date;
   source: ConsentSource;
@@ -173,6 +178,7 @@ export class IdentityService implements IdentityGateway {
   private readonly sessions = new Map<string, StoredSession>();
   private readonly handoffs = new Map<string, StoredHandoff>();
   private readonly rateLimits = new Map<string, RateLimit>();
+  private readonly withdrawnMarketingConsent = new Set<string>();
 
   constructor(private readonly otpProvider: OtpProvider) {}
 
@@ -218,12 +224,13 @@ export class IdentityService implements IdentityGateway {
     }
     identity.verifiedAt = new Date();
     if (locale?.trim()) identity.locale = locale.trim().slice(0, 35);
-    if (consent) {
+    // A previously withdrawn preference is never revived by a later login.
+    if (consent && !this.withdrawnMarketingConsent.has(identity.id)) {
       identity.marketingConsent = {
         optedInAt: new Date(),
         source: consentSource === "cart-exit-popup" ? "cart-exit-popup" : "otp-login",
-        policyVersion: "2026-11-19",
-        consentText: "Receive offers and updates on WhatsApp",
+        policyVersion: LOGIN_WHATSAPP_CONSENT_VERSION,
+        consentText: LOGIN_WHATSAPP_NOTICE,
       };
     }
     this.identitiesByPhone.set(phone.e164, identity);
@@ -281,9 +288,13 @@ export class IdentityService implements IdentityGateway {
   async updateMarketingConsent(identityId: string, optedIn: boolean) {
     const identity = this.identitiesById.get(identityId);
     if (!identity) throw new Error("Profile was not found.");
-    identity.marketingConsent = optedIn
-      ? { optedInAt: new Date(), source: "profile", policyVersion: "2026-11-19", consentText: "Receive Fashionpur offers & restocks on WhatsApp" }
-      : null;
+    if (optedIn) {
+      this.withdrawnMarketingConsent.delete(identity.id);
+      identity.marketingConsent = { optedInAt: new Date(), source: "profile", policyVersion: "2026-11-19", consentText: "Receive Fashionpur offers & restocks on WhatsApp" };
+    } else {
+      this.withdrawnMarketingConsent.add(identity.id);
+      identity.marketingConsent = null;
+    }
     return identity;
   }
 

@@ -40,7 +40,6 @@
   const cartPopupDesktop = parseFlag(host.dataset.cartPopupDesktop, true);
   const cartPopupMobile = parseFlag(host.dataset.cartPopupMobile, true);
   const cartPopupExitIntent = parseFlag(host.dataset.cartPopupExitIntent, true);
-  const showWhatsappConsent = parseFlag(host.dataset.showWhatsappConsent, true);
   const cartHeading = host.dataset.cartPopupHeading || popupState.DEFAULT_CART_HEADING;
   const cartDescription = host.dataset.cartPopupDescription || (isNykaaUi ? popupState.NYKAA_CART_DESCRIPTION : popupState.DEFAULT_CART_DESCRIPTION);
   const testPopup = new URLSearchParams(location.search).has("identity_popup_test") || new URLSearchParams(location.search).has("identity_widget_test");
@@ -179,7 +178,7 @@
   modal.dataset.uiVariant = uiVariant;
   modal.hidden = true;
   const defaultCopy = popupState.popupCopyForContext("login", { variant: uiVariant });
-  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><div class="fashionpur-otp__banner"><div class="fashionpur-otp__logo-wrap"><img class="fashionpur-otp__logo" alt="Fashionpur"><span class="fashionpur-otp__logo-fallback" hidden>Fashionpur</span></div><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button></div><div class="fashionpur-otp__body"><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">${defaultCopy.heading}</h2><p class="fashionpur-otp__intro">${defaultCopy.description}</p><div class="fashionpur-otp__cart-strip" data-cart-strip hidden></div><label class="fashionpur-otp__label fashionpur-otp__classic-label" for="fashionpur-otp-phone">Mobile number</label><div class="fashionpur-otp__field"><span class="fashionpur-otp__field-caption" aria-hidden="true">Enter mobile no.</span><div class="fashionpur-otp__phone-row"><div class="fashionpur-otp__country-wrap"><span class="fashionpur-otp__country-prefix" data-country-prefix aria-hidden="true">+91 ▾</span><select id="fashionpur-otp-countries" class="fashionpur-otp__country" aria-label="Country or dialing code">${COUNTRY_OPTIONS}</select></div><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="${isNykaaUi ? "XXX-XXX-XXXX" : "Enter mobile number"}" inputmode="tel" autocomplete="tel-national"></div></div><div id="fashionpur-msg91-captcha" class="fashionpur-otp__captcha"></div><label class="fashionpur-otp__consent"><input type="checkbox"> Receive offers and updates on WhatsApp <span>(optional)</span></label><p class="fashionpur-otp__terms">By continuing, you agree to Fashionpur's <a href="/policies/terms-of-service">Terms &amp; Conditions</a> and <a href="/policies/privacy-policy">Privacy Policy</a>.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><div class="fashionpur-otp__dest-row"><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button></div><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><div class="fashionpur-otp__digits" data-otp-digits></div><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">${defaultCopy.submitLabel}</button><button class="fashionpur-otp__dismiss fashionpur-otp__not-now" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div></div>`;
+  modal.innerHTML = `<div class="fashionpur-otp__panel" role="dialog" aria-modal="true" aria-labelledby="fashionpur-otp-title"><div class="fashionpur-otp__banner"><div class="fashionpur-otp__logo-wrap"><img class="fashionpur-otp__logo" alt="Fashionpur"><span class="fashionpur-otp__logo-fallback" hidden>Fashionpur</span></div><button class="fashionpur-otp__close" type="button" aria-label="Close">×</button></div><div class="fashionpur-otp__body"><p class="fashionpur-otp__brand">FASHIONPUR</p><section data-step="number"><h2 id="fashionpur-otp-title">${defaultCopy.heading}</h2><p class="fashionpur-otp__intro">${defaultCopy.description}</p><div class="fashionpur-otp__cart-strip" data-cart-strip hidden></div><label class="fashionpur-otp__label fashionpur-otp__classic-label" for="fashionpur-otp-phone">Mobile number</label><div class="fashionpur-otp__field"><span class="fashionpur-otp__field-caption" aria-hidden="true">Enter mobile no.</span><div class="fashionpur-otp__phone-row"><div class="fashionpur-otp__country-wrap"><span class="fashionpur-otp__country-prefix" data-country-prefix aria-hidden="true">+91 ▾</span><select id="fashionpur-otp-countries" class="fashionpur-otp__country" aria-label="Country or dialing code">${COUNTRY_OPTIONS}</select></div><input id="fashionpur-otp-phone" class="fashionpur-otp__phone" type="tel" placeholder="${isNykaaUi ? "XXX-XXX-XXXX" : "Enter mobile number"}" inputmode="tel" autocomplete="tel-national"></div></div><div id="fashionpur-msg91-captcha" class="fashionpur-otp__captcha"></div><p class="fashionpur-otp__whatsapp-notice">By continuing, you agree to receive Fashionpur cart reminders and offers on WhatsApp. You can opt out anytime.</p><p class="fashionpur-otp__terms">By continuing, you agree to Fashionpur's <a href="/policies/terms-of-service">Terms &amp; Conditions</a> and <a href="/policies/privacy-policy">Privacy Policy</a>.</p></section><section data-step="code" hidden><h2>Verify your number</h2><p class="fashionpur-otp__intro">Enter the ${otpLength}-digit code sent to</p><div class="fashionpur-otp__dest-row"><p class="fashionpur-otp__destination" data-otp-destination></p><button class="fashionpur-otp__change" type="button">Change</button></div><label class="fashionpur-otp__label" for="fashionpur-otp-code">Verification code</label><div class="fashionpur-otp__digits" data-otp-digits></div><input id="fashionpur-otp-code" class="fashionpur-otp__code" type="text" placeholder="${"– ".repeat(otpLength).trim()}" maxlength="${otpLength}" inputmode="numeric" autocomplete="one-time-code"></section><p class="fashionpur-otp__error" role="alert"></p><button class="fashionpur-otp__continue" type="button">${defaultCopy.submitLabel}</button><button class="fashionpur-otp__dismiss fashionpur-otp__not-now" type="button">Not now</button><p class="fashionpur-otp__secure">Secure OTP login</p></div></div>`;
   document.body.append(modal);
 
   const button = modal.querySelector(".fashionpur-otp__continue");
@@ -192,8 +191,6 @@
   const digitsWrap = modal.querySelector("[data-otp-digits]");
   const cartStrip = modal.querySelector("[data-cart-strip]");
   const error = modal.querySelector(".fashionpur-otp__error");
-  const consentLabel = modal.querySelector(".fashionpur-otp__consent");
-  const consent = modal.querySelector(".fashionpur-otp__consent input");
   const numberStep = modal.querySelector('[data-step="number"]');
   const codeStep = modal.querySelector('[data-step="code"]');
   const destination = modal.querySelector("[data-otp-destination]");
@@ -360,7 +357,6 @@
     const copy = activeCopy();
     titleHeading.textContent = copy.heading;
     introCopy.textContent = copy.description;
-    if (consentLabel) consentLabel.hidden = popupContext === "saved" || !showWhatsappConsent;
     if (notNowBtn) {
       notNowBtn.hidden = popupContext === "saved" ? false : (isNykaaUi ? popupContext !== "cart" : popupContext === "login");
       notNowBtn.textContent = popupContext === "saved" ? "Leave bag saved" : "Not now";
@@ -452,7 +448,6 @@
     if (!keepPhone) phoneInput.value = "";
     syncCodeToDigits("");
     clearOtpErrorHighlight();
-    consent.checked = reset.consent;
     resend.hidden = true;
     resend.disabled = false;
     resend.textContent = "Resend OTP";
@@ -689,7 +684,6 @@
     const result = await api("/account/api/otp/widget-verify", {
       accessToken,
       expectedPhone: phone || null,
-      consent: showWhatsappConsent && consent.checked,
       consentSource: copy.consentSource,
       locale: navigator.language || null,
       cartToken: cart?.token,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import { IdentityService, normalizePhone } from "../app/services/identity.server";
+import { IdentityService, LOGIN_WHATSAPP_CONSENT_VERSION, LOGIN_WHATSAPP_NOTICE, normalizePhone } from "../app/services/identity.server";
 import { getOtpProvider, MockOtpProvider } from "../app/services/otp.server";
 import { assertCsrf } from "../app/services/customer-session.server";
 import { getMsg91WidgetConfig, verifyMsg91WidgetAccessToken } from "../app/services/msg91-widget.server";
@@ -430,16 +430,14 @@ test("normalizes supported global phone numbers to E.164", () => {
   assert.equal(normalizePhone("+000000000"), null);
 });
 
-test("verified OTP creates an identity and only explicit consent opts in", async () => {
+test("verified OTP records the login WhatsApp notice with its exact evidence", async () => {
   const service = new IdentityService(new MockOtpProvider("123456"));
   const sent = await service.startOtp("+919934456783", "127.0.0.1");
-  const identity = await service.verifyOtp("+919934456783", sent.requestId, "123456", false);
+  const identity = await service.verifyOtp("+919934456783", sent.requestId, "123456", true);
   assert.equal(identity.phone, "+919934456783");
-  assert.equal(identity.marketingConsent, null);
-
-  const sentAgain = await service.startOtp("+919934456783", "127.0.0.2");
-  const optedIn = await service.verifyOtp("+919934456783", sentAgain.requestId, "123456", true);
-  assert.equal(optedIn.marketingConsent?.source, "otp-login");
+  assert.equal(identity.marketingConsent?.source, "otp-login");
+  assert.equal(identity.marketingConsent?.policyVersion, LOGIN_WHATSAPP_CONSENT_VERSION);
+  assert.equal(identity.marketingConsent?.consentText, LOGIN_WHATSAPP_NOTICE);
 });
 
 test("a provider-verified phone can create an identity without trusting a browser phone field", async () => {
@@ -583,7 +581,7 @@ test("Phase 1 cart exit popup triggers, suppression, copy, and deduplication con
   assert.ok(sig1 && sig2 && sig1 !== sig2);
 });
 
-test("Theme app embed schema exposes configurable cart exit popup defaults", async () => {
+test("Theme app embed schema exposes configurable cart exit popup defaults without a marketing checkbox", async () => {
   const liquid = await readFile(new URL("../extensions/fashionpur-identity/blocks/identity-embed.liquid", import.meta.url), "utf8");
   for (const setting of [
     "cart_popup_enabled",
@@ -594,13 +592,13 @@ test("Theme app embed schema exposes configurable cart exit popup defaults", asy
     "cart_popup_dismiss_days",
     "cart_popup_heading",
     "cart_popup_description",
-    "show_whatsapp_consent",
   ]) {
     assert.match(liquid, new RegExp(setting));
   }
+  assert.doesNotMatch(liquid, /show_whatsapp_consent/);
 });
 
-test("WhatsApp consent preserves withdrawal across subsequent logins and records cart-exit source", async () => {
+test("WhatsApp consent keeps a previous opt-out across a later login acknowledgement", async () => {
   const service = new IdentityService(new MockOtpProvider("123456"));
   const customer = await service.completeVerifiedPhone("+919934456783", true, "en-IN", "cart-exit-popup");
   assert.equal(customer.marketingConsent?.source, "cart-exit-popup");
@@ -611,8 +609,15 @@ test("WhatsApp consent preserves withdrawal across subsequent logins and records
 
   // Withdrawing consent persists across subsequent logins when consent stays unchecked.
   await service.updateMarketingConsent(customer.id, false);
-  const afterWithdraw = await service.completeVerifiedPhone("+919934456783", false, "en-IN", "cart-exit-popup");
+  const afterWithdraw = await service.completeVerifiedPhone("+919934456783", true, "en-IN", "otp-login");
   assert.equal(afterWithdraw.marketingConsent, null);
+});
+
+test("login popup replaces the WhatsApp checkbox with the required notice", async () => {
+  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+  assert.match(source, /By continuing, you agree to receive Fashionpur cart reminders and offers on WhatsApp\. You can opt out anytime\./);
+  assert.doesNotMatch(source, /fashionpur-otp__consent/);
+  assert.doesNotMatch(source, /showWhatsappConsent/);
 });
 
 test("Cart association enforces claim secret and isolates customer bags across accounts", async () => {
@@ -969,7 +974,6 @@ test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-
   assert.match(source, /context: savedBagReminder \? "saved" : "cart"/);
   assert.match(source, /popupContext === "saved" && storefrontAuthenticated/);
   assert.match(source, /if \(popupContext === "saved"\) setStep\("saved"\)/);
-  assert.match(source, /popupContext === "saved" \|\| !showWhatsappConsent/);
   assert.match(source, /saved_bag\.continued/);
 });
 
