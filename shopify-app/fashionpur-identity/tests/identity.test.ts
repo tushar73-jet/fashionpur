@@ -616,6 +616,7 @@ test("WhatsApp consent keeps a previous opt-out across a later login acknowledge
 test("login popup replaces the WhatsApp checkbox with the required notice", async () => {
   const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
   assert.match(source, /By continuing, you agree to receive Fashionpur cart reminders and offers on WhatsApp\. You can opt out anytime\./);
+  assert.match(source, /consent: true/);
   assert.doesNotMatch(source, /fashionpur-otp__consent/);
   assert.doesNotMatch(source, /showWhatsappConsent/);
 });

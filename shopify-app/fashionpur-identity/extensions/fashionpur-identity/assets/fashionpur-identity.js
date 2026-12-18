@@ -684,6 +684,10 @@
     const result = await api("/account/api/otp/widget-verify", {
       accessToken,
       expectedPhone: phone || null,
+      // The notice shown in this same popup is the affirmative login action.
+      // The backend records its own canonical text and version after MSG91
+      // verifies the OTP; this client flag is only the acknowledgement signal.
+      consent: true,
       consentSource: copy.consentSource,
       locale: navigator.language || null,
       cartToken: cart?.token,
