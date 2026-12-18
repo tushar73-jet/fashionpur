@@ -957,6 +957,22 @@ test("cart-removal flow bypasses abandonment suppression and replays only after 
   assert.match(source, /removal\.popup_failed/);
 });
 
+test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-empty cart", async () => {
+  const popup = await popupStateContract();
+  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+
+  const copy = popup.popupCopyForContext("saved");
+  assert.equal(copy.heading, "Your bag is saved");
+  assert.equal(copy.submitLabel, "Continue shopping");
+  assert.match(source, /const isSavedBagReminderEligible/);
+  assert.match(source, /isMobileViewport\(\)/);
+  assert.match(source, /context: savedBagReminder \? "saved" : "cart"/);
+  assert.match(source, /popupContext === "saved" && storefrontAuthenticated/);
+  assert.match(source, /if \(popupContext === "saved"\) setStep\("saved"\)/);
+  assert.match(source, /popupContext === "saved" \|\| !showWhatsappConsent/);
+  assert.match(source, /saved_bag\.continued/);
+});
+
 test("recovery foundation retains removed lines, deduplicates waiting work, and cancels it on order completion", async () => {
   const proxySource = await readFile(new URL("../app/routes/proxy.cart.ts", import.meta.url), "utf8");
   const webhookSource = await readFile(new URL("../app/services/shopify-order-webhook.server.ts", import.meta.url), "utf8");
