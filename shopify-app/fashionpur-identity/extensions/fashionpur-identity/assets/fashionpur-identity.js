@@ -64,6 +64,14 @@
   const cartItemCount = (value = cart) => Number(value?.item_count ?? (Array.isArray(value?.items) ? value.items.reduce((sum, item) => sum + Number(item?.quantity || 0), 0) : 0));
   const domCartItemCount = () => document.querySelectorAll?.("#main-cart-items .cart-item, cart-items .cart-item, cart-items tr[id^='CartItem-'], cart-drawer .cart-item, cart-remove-button, .cart-remove-button")?.length || 0;
   const effectiveCartItemCount = () => cart ? cartItemCount(cart) : domCartItemCount();
+  const recordEvent = (event, detail = {}) => {
+    const safeDetail = { context: detail.context || popupContext, surface: detail.surface || (isCartDrawerOpen() ? "drawer" : "page"), outcome: detail.outcome || "attempt" };
+    if (typeof CustomEvent === "function" && typeof document.dispatchEvent === "function") {
+      document.dispatchEvent(new CustomEvent("fashionpur:identity", { detail: { event, ...safeDetail } }));
+    }
+    // Deliberately excludes phone numbers, cart tokens, OTPs, and product URLs.
+    console.info("[Fashionpur Identity]", event, safeDetail);
+  };
 
   const resolveLogoUrl = () => {
     const themeLogo = document.querySelector?.(".header__heading-logo, header img[alt*='Fashionpur' i], header img[src*='fashionpur-logo' i]");
@@ -101,7 +109,8 @@
         "x-fashionpur-cart-claim": secretFor(snapshot.token),
         "x-fashionpur-attempt": attemptId(),
       },
-      body: JSON.stringify(snapshot),
+      // The server rejects an older snapshot that arrives after a newer one.
+      body: JSON.stringify({ ...snapshot, capturedAt: Date.now() }),
       keepalive,
     });
     let res = await post().catch(() => null);
@@ -264,7 +273,7 @@
 
   const renderCartPreview = () => {
     if (!cartStrip) return;
-    if (!isNykaaUi || popupContext !== "cart") {
+    if ((popupContext === "cart" && !isNykaaUi) || (popupContext !== "cart" && popupContext !== "removal")) {
       cartStrip.hidden = true;
       cartStrip.replaceChildren();
       return;
@@ -319,7 +328,7 @@
     cartStrip.append(row, meta);
   };
 
-  const activeCopy = () => popupState.popupCopyForContext(popupContext, {
+  const activeCopy = () => popupState.popupCopyForContext(popupContext === "removal" && !storefrontAuthenticated ? "cart" : popupContext, {
     cartHeading,
     cartDescription,
     variant: uiVariant,
@@ -328,6 +337,10 @@
   const syncPrimaryButtonState = () => {
     if (otpState === "sending" || otpState === "resending" || otpState === "verifying" || otpState === "redirecting") {
       button.disabled = true;
+      return;
+    }
+    if ((popupContext === "removal" || popupContext === "saved") && storefrontAuthenticated) {
+      button.disabled = false;
       return;
     }
     if (!numberStep.hidden) {
@@ -347,8 +360,11 @@
     const copy = activeCopy();
     titleHeading.textContent = copy.heading;
     introCopy.textContent = copy.description;
-    if (consentLabel) consentLabel.hidden = !showWhatsappConsent;
-    if (notNowBtn && isNykaaUi) notNowBtn.hidden = popupContext !== "cart";
+    if (consentLabel) consentLabel.hidden = popupContext === "saved" || !showWhatsappConsent;
+    if (notNowBtn) {
+      notNowBtn.hidden = popupContext === "saved" ? false : (isNykaaUi ? popupContext !== "cart" : popupContext === "login");
+      notNowBtn.textContent = popupContext === "saved" ? "Leave bag saved" : "Not now";
+    }
     renderCartPreview();
     if (!numberStep.hidden) button.textContent = copy.submitLabel;
     syncPrimaryButtonState();
@@ -363,7 +379,7 @@
   const setStep = (step) => {
     numberStep.hidden = step !== "number";
     codeStep.hidden = step !== "code";
-    button.textContent = step === "number" ? activeCopy().submitLabel : (isNykaaUi ? "Verify OTP" : "Verify & continue");
+    button.textContent = step === "code" ? (isNykaaUi ? "Verify OTP" : "Verify & continue") : activeCopy().submitLabel;
     if (step === "number") phoneInput.focus();
     else (digitInputs[0] || codeInput).focus();
     syncPrimaryButtonState();
@@ -398,7 +414,7 @@
     }
   };
 
-  const dismiss = () => {
+  const dismiss = async () => {
     clearInterval(resendTimer);
     cancelScheduledCartPopup();
     pendingAutoTrigger = null;
@@ -407,8 +423,20 @@
     modal.hidden = true;
     modal.classList?.remove?.("is-loading");
     if (popupContext === "cart") persistDismissal();
+    recordEvent("popup.dismissed", { context: popupContext, outcome: pending?.type || "closed" });
     opener?.focus?.();
+    // Take the last snapshot before replaying removal. A short timeout keeps a
+    // proxy outage from trapping the shopper.
+    if (pending?.type === "remove") await Promise.race([capture({ force: true }), pause(1200)]).catch(() => null);
     replayAbandonedAction(pending);
+  };
+  const keepInBag = () => {
+    const wasRemoval = popupContext === "removal";
+    pendingAbandonedAction = null;
+    modal.hidden = true;
+    modal.classList?.remove?.("is-loading");
+    opener?.focus?.();
+    if (wasRemoval) recordEvent("removal.cancelled", { context: "removal", outcome: "kept" });
   };
   modal.querySelector(".fashionpur-otp__close").addEventListener("click", dismiss);
   notNowBtn?.addEventListener("click", dismiss);
@@ -438,16 +466,22 @@
   };
   const showPopup = (trigger = document.activeElement, context = "login") => {
     if (!modal.hidden) return;
-    popupContext = context === "cart" ? "cart" : "login";
+    popupContext = context === "cart" || context === "removal" || context === "saved" ? context : "login";
     cancelScheduledCartPopup();
     opener = trigger instanceof HTMLElement ? trigger : null;
     resetPopup();
     modal.hidden = false;
-    if (popupContext === "cart" && !cart) {
-      readCart().then(() => { if (!modal.hidden && popupContext === "cart") renderCartPreview(); });
+    if (popupContext === "saved") setStep("saved");
+    recordEvent("popup.displayed", { context: popupContext });
+    if ((popupContext === "cart" || popupContext === "saved") && !cart) {
+      readCart().then(() => { if (!modal.hidden && (popupContext === "cart" || popupContext === "saved")) renderCartPreview(); });
     }
-    phoneInput.focus();
-    loadWidget().catch(() => {});
+    if (popupContext === "saved") {
+      button.focus();
+    } else {
+      phoneInput.focus();
+      loadWidget().catch(() => {});
+    }
   };
   changeNumber.addEventListener("click", () => { resetPopup({ keepPhone: true }); phoneInput.focus(); });
 
@@ -790,6 +824,17 @@
   button.addEventListener("click", async () => {
     error.textContent = "";
     clearOtpErrorHighlight();
+    if (popupContext === "saved" && storefrontAuthenticated) {
+      pendingAbandonedAction = null;
+      modal.hidden = true;
+      opener?.focus?.();
+      recordEvent("saved_bag.continued", { context: "saved", outcome: "stayed" });
+      return;
+    }
+    if (popupContext === "removal" && storefrontAuthenticated) {
+      keepInBag();
+      return;
+    }
     if (otpState === "sending" || otpState === "resending" || otpState === "verifying" || otpState === "redirecting") return;
     if (!requestId) {
       const raw = phoneInput.value.trim();
@@ -896,6 +941,29 @@
     checkoutInProgress,
     autoTriggered: checkAutoTriggered ? autoTriggered : false,
   });
+
+  // A removal is intentional shopper input, not an abandonment prompt. It must
+  // be available for authenticated shoppers and must never inherit the seven-day
+  // cart-exit dismissal cooldown.
+  const isRemovalPopupEligible = ({ allowDrawer = false } = {}) => (
+    cartPopupEnabled
+    && !checkoutInProgress
+    && modal.hidden
+    && (isCartPage() || (allowDrawer && isCartDrawerOpen()))
+  );
+
+  // On touch devices, intercept a logged-in shopper's deliberate navigation
+  // away from a non-empty cart. Their bag is already captured, so this is a
+  // lightweight reminder rather than another OTP or consent request.
+  const isSavedBagReminderEligible = () => (
+    cartPopupEnabled
+    && storefrontAuthenticated
+    && isMobileViewport()
+    && isCartPage()
+    && effectiveCartItemCount() > 0
+    && !checkoutInProgress
+    && modal.hidden
+  );
 
   const canAutoTriggerCartPopup = ({ allowDrawer = false } = {}) => {
     if (!isPopupEligibleBase({ allowDrawer })) return false;
@@ -1053,7 +1121,7 @@
     return null;
   };
 
-  const interceptAbandonedAction = async (triggerEl, action, { allowDrawer = false } = {}) => {
+  const interceptAbandonedAction = async (triggerEl, action, { allowDrawer = false, context = "cart" } = {}) => {
     pendingAbandonedAction = action;
     autoTriggered = true;
     pendingAutoTrigger = null;
@@ -1061,14 +1129,14 @@
     capture().catch(() => null);
 
     if (sessionChecked) {
-      if (storefrontAuthenticated || (authStatus === "unavailable" && hasAuthHint())) {
+      if (context !== "removal" && context !== "saved" && (storefrontAuthenticated || (authStatus === "unavailable" && hasAuthHint()))) {
         const current = pendingAbandonedAction;
         pendingAbandonedAction = null;
         autoTriggered = false;
         replayAbandonedAction(current);
         return;
       }
-      showPopup(triggerEl, "cart");
+      showPopup(triggerEl, context);
       return;
     }
 
@@ -1076,21 +1144,25 @@
       Promise.race([refreshSession(), pause(1200).then(() => null)]),
       !cart ? readCart().catch(() => null) : Promise.resolve(cart),
     ]);
-    if (isAuth === true || storefrontAuthenticated || (!sessionChecked && hasAuthHint())) {
+    if (context !== "removal" && context !== "saved" && (isAuth === true || storefrontAuthenticated || (!sessionChecked && hasAuthHint()))) {
       const current = pendingAbandonedAction;
       pendingAbandonedAction = null;
       autoTriggered = false;
       replayAbandonedAction(current);
       return;
     }
-    if (!isPopupEligibleBase({ allowDrawer, checkAutoTriggered: false })) {
+    if ((context === "removal"
+      ? !isRemovalPopupEligible({ allowDrawer })
+      : context === "saved"
+        ? !isSavedBagReminderEligible()
+        : !isPopupEligibleBase({ allowDrawer, checkAutoTriggered: false }))) {
       const current = pendingAbandonedAction;
       pendingAbandonedAction = null;
       autoTriggered = false;
       replayAbandonedAction(current);
       return;
     }
-    showPopup(triggerEl, "cart");
+    showPopup(triggerEl, context);
   };
 
   document.addEventListener("click", (event) => {
@@ -1122,11 +1194,25 @@
     const removeControl = findCartRemoveControl(target);
     if (removeControl) {
       const inDrawer = Boolean(removeControl.closest?.("cart-drawer, #CartDrawer, .cart-drawer"));
-      if (isPopupEligibleBase({ allowDrawer: inDrawer }) && !(sessionChecked && storefrontAuthenticated)) {
+      if (pendingAbandonedAction?.type === "remove") {
+        event.preventDefault();
+        event.stopImmediatePropagation?.();
+        return;
+      }
+      if (isRemovalPopupEligible({ allowDrawer: inDrawer })) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        interceptAbandonedAction(removeControl, { type: "remove", element: removeControl }, { allowDrawer: inDrawer });
+        recordEvent("removal.intercepted", { context: "removal" });
+        interceptAbandonedAction(removeControl, { type: "remove", element: removeControl }, { allowDrawer: inDrawer, context: "removal" })
+          .catch(() => {
+            // Never leave a shopper trapped when the popup/session path fails.
+            const pending = pendingAbandonedAction;
+            pendingAbandonedAction = null;
+            autoTriggered = false;
+            recordEvent("removal.popup_failed", { context: "removal", outcome: "proceeded" });
+            replayAbandonedAction(pending);
+          });
       }
       return;
     }
@@ -1139,9 +1225,13 @@
           let destUrl;
           try { destUrl = new URL(rawHref, location.origin || "https://www.fashionpur.com"); } catch { destUrl = null; }
           if (destUrl && destUrl.origin === (location.origin || "https://www.fashionpur.com") && !/^\/cart\/?$/.test(destUrl.pathname) && !destUrl.pathname.startsWith("/cart/change") && !destUrl.pathname.startsWith("/checkout")) {
-            if (isPopupEligibleBase({ allowDrawer: false }) && !(sessionChecked && storefrontAuthenticated)) {
+            const savedBagReminder = isSavedBagReminderEligible();
+            if ((isPopupEligibleBase({ allowDrawer: false }) && !(sessionChecked && storefrontAuthenticated)) || savedBagReminder) {
               event.preventDefault();
-              interceptAbandonedAction(link, { type: "navigate", href: destUrl.toString() }, { allowDrawer: false });
+              interceptAbandonedAction(link, { type: "navigate", href: destUrl.toString() }, {
+                allowDrawer: false,
+                context: savedBagReminder ? "saved" : "cart",
+              });
             }
           }
         }

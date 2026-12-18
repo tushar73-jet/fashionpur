@@ -944,6 +944,49 @@ test("storefront script executes cart exit-intent, 15s fallback, checkout cancel
   assert.equal(simCheckout.modalEl.hidden, true);
 });
 
+test("cart-removal flow bypasses abandonment suppression and replays only after a snapshot attempt", async () => {
+  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+  const stateSource = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity-popup-state.js", import.meta.url), "utf8");
+
+  assert.match(stateSource, /context === "removal"/);
+  assert.match(stateSource, /DEFAULT_REMOVAL_HEADING/);
+  assert.match(source, /const isRemovalPopupEligible/);
+  assert.doesNotMatch(source.match(/const isRemovalPopupEligible[\s\S]*?\n {2}\);/)?.[0] ?? "", /isSuppressed/);
+  assert.match(source, /pendingAbandonedAction\?\.type === "remove"/);
+  assert.match(source, /Promise\.race\(\[capture\(\{ force: true \}\), pause\(1200\)\]\)/);
+  assert.match(source, /removal\.popup_failed/);
+});
+
+test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-empty cart", async () => {
+  const popup = await popupStateContract();
+  const source = await readFile(new URL("../extensions/fashionpur-identity/assets/fashionpur-identity.js", import.meta.url), "utf8");
+
+  const copy = popup.popupCopyForContext("saved");
+  assert.equal(copy.heading, "Your bag is saved");
+  assert.equal(copy.submitLabel, "Continue shopping");
+  assert.match(source, /const isSavedBagReminderEligible/);
+  assert.match(source, /isMobileViewport\(\)/);
+  assert.match(source, /context: savedBagReminder \? "saved" : "cart"/);
+  assert.match(source, /popupContext === "saved" && storefrontAuthenticated/);
+  assert.match(source, /if \(popupContext === "saved"\) setStep\("saved"\)/);
+  assert.match(source, /popupContext === "saved" \|\| !showWhatsappConsent/);
+  assert.match(source, /saved_bag\.continued/);
+});
+
+test("recovery foundation retains removed lines, deduplicates waiting work, and cancels it on order completion", async () => {
+  const proxySource = await readFile(new URL("../app/routes/proxy.cart.ts", import.meta.url), "utf8");
+  const webhookSource = await readFile(new URL("../app/services/shopify-order-webhook.server.ts", import.meta.url), "utf8");
+  const schemaSource = await readFile(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
+
+  assert.match(proxySource, /customerCartRemovedLine\.createMany/);
+  assert.match(proxySource, /cartRecoveryReminder\.upsert/);
+  assert.match(proxySource, /awaiting_eligibility/);
+  assert.match(webhookSource, /cancelReason: "order_completed"/);
+  assert.match(webhookSource, /shopifyCartToken: payload\.cart_token/);
+  assert.match(webhookSource, /status: \{ not: "cancelled" \}/);
+  assert.match(schemaSource, /@@unique\(\[cartId, kind\]\)/);
+});
+
 test("Shopify customer sync prevents ambiguous takeover, syncs unique matches, creates new customers, and handles missing scopes", async () => {
   const service = new IdentityService(new MockOtpProvider("123456"));
   const identity = await service.completeVerifiedPhone("+919934456783", false, "en-IN");

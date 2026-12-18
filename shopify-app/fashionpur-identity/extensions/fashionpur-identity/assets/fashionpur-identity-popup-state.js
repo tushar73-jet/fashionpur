@@ -9,6 +9,10 @@
   const DEFAULT_CART_HEADING = "Don't leave your favourites behind!";
   const DEFAULT_CART_DESCRIPTION = "Log in to save your shopping bag and continue shopping anytime.";
   const NYKAA_CART_DESCRIPTION = "Log in to save your shopping bag & get personalised offers";
+  const DEFAULT_REMOVAL_HEADING = "Remove this item?";
+  const DEFAULT_REMOVAL_DESCRIPTION = "You can keep it in your bag for now, or remove it when you're ready.";
+  const DEFAULT_SAVED_BAG_HEADING = "Your bag is saved";
+  const DEFAULT_SAVED_BAG_DESCRIPTION = "Continue shopping, or leave your bag here and come back whenever you're ready.";
 
   const digits = (value) => String(value ?? "").replace(/\D/g, "");
 
@@ -48,6 +52,24 @@
         heading: String(options.cartHeading || "").trim() || DEFAULT_CART_HEADING,
         description: String(options.cartDescription || "").trim() || (isNykaa ? NYKAA_CART_DESCRIPTION : DEFAULT_CART_DESCRIPTION),
         submitLabel: isNykaa ? "Save my bag" : "Continue with OTP",
+        consentSource: "cart-exit-popup",
+        returnPathOverride: "/cart",
+      };
+    }
+    if (context === "removal") {
+      return {
+        heading: DEFAULT_REMOVAL_HEADING,
+        description: DEFAULT_REMOVAL_DESCRIPTION,
+        submitLabel: "Keep in bag",
+        consentSource: "cart-exit-popup",
+        returnPathOverride: "/cart",
+      };
+    }
+    if (context === "saved") {
+      return {
+        heading: DEFAULT_SAVED_BAG_HEADING,
+        description: DEFAULT_SAVED_BAG_DESCRIPTION,
+        submitLabel: "Continue shopping",
         consentSource: "cart-exit-popup",
         returnPathOverride: "/cart",
       };
@@ -182,6 +204,10 @@
     DEFAULT_CART_HEADING,
     DEFAULT_CART_DESCRIPTION,
     NYKAA_CART_DESCRIPTION,
+    DEFAULT_REMOVAL_HEADING,
+    DEFAULT_REMOVAL_DESCRIPTION,
+    DEFAULT_SAVED_BAG_HEADING,
+    DEFAULT_SAVED_BAG_DESCRIPTION,
     cartSignature,
     extractProviderError,
     formatCartItemsPreview,

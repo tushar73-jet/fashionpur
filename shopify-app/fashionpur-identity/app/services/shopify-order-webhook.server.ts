@@ -29,6 +29,20 @@ export async function processOrderWebhookPayload(payload: OrderWebhookPayload) {
   const rawPhone = payload.customer?.phone || payload.phone || payload.shipping_address?.phone || null;
   const normalizedPhone = rawPhone ? normalizePhone(rawPhone, countryHint)?.e164 ?? null : null;
 
+  // Cart conversion must not depend on an Identity match: webhooks can arrive
+  // before a customer link is available or omit customer data entirely.
+  if (payload.cart_token) {
+    const matchingCarts = await prisma.customerCart.findMany({ select: { id: true }, where: { shopifyCartToken: payload.cart_token } });
+    if (matchingCarts.length) {
+      const cartIds = matchingCarts.map((cart) => cart.id);
+      await prisma.customerCart.updateMany({ where: { id: { in: cartIds }, status: "active" }, data: { status: "converted", recoveredAt: new Date() } });
+      await prisma.cartRecoveryReminder.updateMany({
+        where: { cartId: { in: cartIds }, status: { not: "cancelled" } },
+        data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "order_completed" },
+      });
+    }
+  }
+
   const customer = await prisma.identityCustomer.findFirst({
     where: {
       OR: [
@@ -37,6 +51,17 @@ export async function processOrderWebhookPayload(payload: OrderWebhookPayload) {
       ],
     },
   });
+  // Shopify does not always include cart_token. When the verified identity is
+  // known, fail safely by cancelling unsent reminders on its active carts.
+  if (!payload.cart_token && customer) {
+    const carts = await prisma.customerCart.findMany({ select: { id: true }, where: { customerId: customer.id, status: "active" } });
+    if (carts.length) {
+      await prisma.cartRecoveryReminder.updateMany({
+        where: { cartId: { in: carts.map((cart) => cart.id) }, status: { not: "cancelled" } },
+        data: { status: "cancelled", cancelledAt: new Date(), cancelReason: "order_completed_without_cart_token" },
+      });
+    }
+  }
   if (!customer) return { processed: false as const, reason: "no_matching_identity" };
 
   if (shopifyCustomerId && !customer.shopifyCustomerId) {
@@ -68,13 +93,6 @@ export async function processOrderWebhookPayload(payload: OrderWebhookPayload) {
       orderedAt: payload.created_at ? new Date(payload.created_at) : new Date(),
     },
   ]);
-
-  if (payload.cart_token) {
-    await prisma.customerCart.updateMany({
-      where: { shopifyCartToken: payload.cart_token, customerId: customer.id, status: "active" },
-      data: { status: "converted", recoveredAt: new Date() },
-    });
-  }
 
   return { processed: true as const, customerId: customer.id, shopifyOrderId };
 }
