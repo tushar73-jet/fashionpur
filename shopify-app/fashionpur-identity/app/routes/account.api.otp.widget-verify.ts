@@ -92,6 +92,9 @@ export async function action({ request }: { request: Request }) {
     }
     const service = getIdentityService();
     const consentSource = body.consentSource === "cart-exit-popup" ? "cart-exit-popup" : "otp-login";
+    // The login popup has one clear WhatsApp notice instead of an optional
+    // checkbox. Only its affirmative login acknowledgement can record the
+    // server-owned notice after provider verification.
     const customer = await service.completeVerifiedPhone(phone, body.consent === true, body.locale ?? null, consentSource);
     await service.claimCart(customer.id, body.cartToken ?? null, body.cartClaimSecret ?? null);
     await Promise.race([

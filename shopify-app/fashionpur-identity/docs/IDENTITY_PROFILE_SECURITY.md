@@ -8,4 +8,10 @@
   `SameSite=Lax`, `Path=/`, and no `Domain` attribute.
 - Profile mutations require an authenticated session and CSRF token; responses
   are `Cache-Control: no-store`.
-- Consent is off by default. Timestamp, source and policy version are recorded.
+- The OTP login popup shows the WhatsApp notice before an OTP is requested. After
+  successful provider verification, the server records the authoritative notice
+  text, timestamp, source and consent version. A previous withdrawal is never
+  reactivated by a future login; it is recorded only as `notice_presented`.
+- This app does not send WhatsApp messages. Marketing automation must remain
+  disabled until Fashionpur confirms that its MSG91 and Meta configurations
+  allow this login notice to be used as WhatsApp marketing consent.

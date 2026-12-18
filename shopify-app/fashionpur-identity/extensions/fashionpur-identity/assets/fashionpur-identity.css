@@ -20,8 +20,8 @@
 .fashionpur-otp__code { font-size:24px; font-weight:700; letter-spacing:.55em; text-align:center; }
 .fashionpur-otp__code--sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); border:0; }
 .fashionpur-otp__country:focus, .fashionpur-otp__phone:focus, .fashionpur-otp__code:focus { outline:2px solid #86183f; outline-offset:1px; }
-.fashionpur-otp__consent { display:flex; gap:9px; align-items:flex-start; margin:4px 0 14px; font-size:14px; line-height:1.35; }
-.fashionpur-otp__consent span, .fashionpur-otp__terms, .fashionpur-otp__secure { color:#756c72; font-size:12px; }
+.fashionpur-otp__whatsapp-notice { margin:12px 0 0; color:#554c52; font-size:12px; line-height:1.45; }
+.fashionpur-otp__terms, .fashionpur-otp__secure { color:#756c72; font-size:12px; }
 .fashionpur-otp__terms { margin:0 0 18px; line-height:1.45; }
 .fashionpur-otp__terms a { color:inherit; font-weight:700; text-underline-offset:2px; }
 .fashionpur-otp__destination { margin:-16px 0 6px; font-weight:700; }
@@ -70,9 +70,7 @@
 .fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__phone:focus,
 .fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__country:focus { outline:none; }
 .fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__field:focus-within { background:#eae7eb; box-shadow:0 2px 0 0 #86183f; }
-.fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__consent { margin:2px 0 14px; font-size:13px; color:#453c41; align-items:center; }
-.fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__consent input { accent-color:#86183f; width:16px; height:16px; margin:0; cursor:pointer; }
-.fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__consent span { font-size:12px; color:#756c72; }
+.fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__whatsapp-notice { margin:12px 0 0; color:#453c41; font-size:12px; }
 .fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__dest-row { display:flex; align-items:center; justify-content:center; gap:10px; margin:-10px 0 18px; }
 .fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__destination { margin:0; font-size:14px; font-weight:700; color:#1f242d; }
 .fashionpur-otp[data-ui-variant="nykaa"] .fashionpur-otp__change { margin:0; font-size:13px; color:#86183f; }

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import prisma from "../db.server";
-import type { ConsentSource, CustomerAddressInput, CustomerAddressRecord, CustomerBagSummary, CustomerIdentity, CustomerOrderSummary, IdentityGateway } from "./identity.server";
+import { LOGIN_WHATSAPP_CONSENT_VERSION, LOGIN_WHATSAPP_NOTICE, type ConsentSource, type CustomerAddressInput, type CustomerAddressRecord, type CustomerBagSummary, type CustomerIdentity, type CustomerOrderSummary, type IdentityGateway } from "./identity.server";
 import { normalizePhone, validateAddressInput } from "./identity.server";
 import type { OtpProvider } from "./otp.server";
 
@@ -19,7 +19,8 @@ function normalizeConsentSource(source: string): ConsentSource {
 }
 
 function toIdentity(customer: { id: string; phone: string; countryCode: string | null; dialingCode: string | null; locale: string | null; name: string | null; email: string | null; shopifyCustomerId?: string | null; verifiedAt: Date; consents?: { status: string; source: string; policyVersion: string; consentText?: string | null; capturedAt: Date; withdrawnAt: Date | null }[] }): CustomerIdentity {
-  const active = customer.consents?.find((item) => item.status === "opted_in" && !item.withdrawnAt);
+  const latestWithdrawal = customer.consents?.reduce<Date | null>((latest, item) => !item.withdrawnAt || (latest && latest >= item.withdrawnAt) ? latest : item.withdrawnAt, null) ?? null;
+  const active = customer.consents?.find((item) => item.status === "opted_in" && !item.withdrawnAt && (!latestWithdrawal || item.capturedAt > latestWithdrawal));
   return {
     id: customer.id,
     phone: customer.phone,
@@ -69,16 +70,25 @@ export class PrismaIdentityService implements IdentityGateway {
     const customer = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const preferredLocale = locale?.trim().slice(0, 35) || null;
       const result = await tx.identityCustomer.upsert({ where: { phone: phone.e164 }, create: { id: crypto.randomUUID(), phone: phone.e164, countryCode: phone.countryCode, dialingCode: phone.dialingCode, locale: preferredLocale, verifiedAt: new Date() }, update: { verifiedAt: new Date(), countryCode: phone.countryCode, dialingCode: phone.dialingCode, ...(preferredLocale ? { locale: preferredLocale } : {}) } });
+      const consents = await tx.marketingConsent.findMany({
+        where: { customerId: result.id, channel: "whatsapp" },
+        orderBy: { capturedAt: "desc" },
+      });
+      const latestWithdrawal = consents.reduce<Date | null>((latest, item) => !item.withdrawnAt || (latest && latest >= item.withdrawnAt) ? latest : item.withdrawnAt, null);
+      const activeConsent = consents.find((item) => item.status === "opted_in" && !item.withdrawnAt && (!latestWithdrawal || item.capturedAt > latestWithdrawal));
+      // A successful OTP always leaves an audit event for the login notice. A
+      // previous opt-out remains authoritative; its event is not turned back
+      // into an opt-in simply because the customer logged in again.
       if (consent) {
         await tx.marketingConsent.create({
           data: {
             id: crypto.randomUUID(),
             customerId: result.id,
             channel: "whatsapp",
-            status: "opted_in",
+            status: activeConsent || latestWithdrawal ? "notice_presented" : "opted_in",
             source,
-            policyVersion: "2026-11-19",
-            consentText: "Receive offers and updates on WhatsApp",
+            policyVersion: LOGIN_WHATSAPP_CONSENT_VERSION,
+            consentText: LOGIN_WHATSAPP_NOTICE,
           },
         });
       }

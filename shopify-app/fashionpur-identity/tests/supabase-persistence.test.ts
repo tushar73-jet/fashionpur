@@ -16,6 +16,7 @@ const enabled = process.env.RUN_SUPABASE_TESTS === "1";
 test("Supabase has Fashionpur Identity tables and persists a verified customer", { skip: !enabled }, async () => {
   loadLocalEnv();
   const { default: prisma } = await import("../app/db.server");
+  const { LOGIN_WHATSAPP_CONSENT_VERSION, LOGIN_WHATSAPP_NOTICE } = await import("../app/services/identity.server");
   const { PrismaIdentityService } = await import("../app/services/prisma-identity.server");
   const { MockOtpProvider } = await import("../app/services/otp.server");
   const expectedTables = ["Session", "IdentityCustomer", "IdentitySession", "OtpChallenge", "MarketingConsent", "CustomerAddress", "CustomerCart", "CustomerCartLine", "CustomerOrder"];
@@ -44,10 +45,16 @@ test("Supabase has Fashionpur Identity tables and persists a verified customer",
     assert.equal(restored?.identity.locale, "en-CA");
     assert.equal(restored?.identity.name, "Persistence Test");
     assert.equal(restored?.identity.marketingConsent?.source, "otp-login");
+    assert.equal(restored?.identity.marketingConsent?.policyVersion, LOGIN_WHATSAPP_CONSENT_VERSION);
+    assert.equal(restored?.identity.marketingConsent?.consentText, LOGIN_WHATSAPP_NOTICE);
     assert.equal((await prisma.customerAddress.count({ where: { customerId: customer.id } })), 1);
     assert.equal((await prisma.customerCart.findUnique({ where: { shopifyCartToken: cartToken } }))?.customerId, customer.id);
     await restartedService.updateMarketingConsent(customer.id, false);
     assert.equal((await restartedService.getSession(session.token))?.identity.marketingConsent, null);
+    const afterOptOutLogin = await restartedService.completeVerifiedPhone(phone, true, "en-CA", "otp-login");
+    assert.equal(afterOptOutLogin.marketingConsent, null, "a login notice must not reactivate an opt-out");
+    const notices = await prisma.marketingConsent.findMany({ where: { customerId: customer.id, policyVersion: LOGIN_WHATSAPP_CONSENT_VERSION } });
+    assert.ok(notices.some((notice) => notice.status === "notice_presented" && notice.consentText === LOGIN_WHATSAPP_NOTICE));
   } finally {
     if (customerId) await prisma.identityCustomer.delete({ where: { id: customerId } });
     await prisma.$disconnect();
