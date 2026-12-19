@@ -377,7 +377,7 @@
     codeStep.hidden = step !== "code";
     button.textContent = step === "code" ? (isNykaaUi ? "Verify OTP" : "Verify & continue") : activeCopy().submitLabel;
     if (step === "number") phoneInput.focus();
-    else (digitInputs[0] || codeInput).focus();
+    else if (step === "code") (digitInputs[0] || codeInput).focus();
     syncPrimaryButtonState();
   };
   const showError = (item) => { error.textContent = popupState.shopperError(item?.message || item); };
@@ -466,12 +466,14 @@
     opener = trigger instanceof HTMLElement ? trigger : null;
     resetPopup();
     modal.hidden = false;
-    if (popupContext === "saved") setStep("saved");
+    // A known customer must never be asked for their phone again on a removal.
+    // The signed-in removal action is simply a Keep in bag confirmation.
+    if (popupContext === "saved" || (popupContext === "removal" && storefrontAuthenticated)) setStep("saved");
     recordEvent("popup.displayed", { context: popupContext });
     if ((popupContext === "cart" || popupContext === "saved") && !cart) {
       readCart().then(() => { if (!modal.hidden && (popupContext === "cart" || popupContext === "saved")) renderCartPreview(); });
     }
-    if (popupContext === "saved") {
+    if (popupContext === "saved" || (popupContext === "removal" && storefrontAuthenticated)) {
       button.focus();
     } else {
       phoneInput.focus();

@@ -961,6 +961,16 @@ test("cart-removal flow bypasses abandonment suppression and replays only after 
   assert.match(source, /pendingAbandonedAction\?\.type === "remove"/);
   assert.match(source, /Promise\.race\(\[capture\(\{ force: true \}\), pause\(1200\)\]\)/);
   assert.match(source, /removal\.popup_failed/);
+  assert.match(source, /popupContext === "saved" \|\| \(popupContext === "removal" && storefrontAuthenticated\)/);
+});
+
+test("production sessions are shared only across Fashionpur HTTPS subdomains", async () => {
+  const source = await readFile(new URL("../app/services/customer-session.server.ts", import.meta.url), "utf8");
+
+  assert.match(source, /__Secure-fashionpur_identity/);
+  assert.match(source, /Domain=\.fashionpur\.com/);
+  assert.match(source, /__Host-fashionpur_identity/);
+  assert.match(source, /destroyCustomerSession\(\)\s*\{[\s\S]*\[expired\(COOKIE_NAME, "\.fashionpur\.com"\), expired\(LEGACY_PRODUCTION_COOKIE_NAME\)\]/);
 });
 
 test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-empty cart", async () => {
@@ -974,7 +984,7 @@ test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-
   assert.match(source, /isMobileViewport\(\)/);
   assert.match(source, /context: savedBagReminder \? "saved" : "cart"/);
   assert.match(source, /popupContext === "saved" && storefrontAuthenticated/);
-  assert.match(source, /if \(popupContext === "saved"\) setStep\("saved"\)/);
+  assert.match(source, /popupContext === "saved" \|\| \(popupContext === "removal" && storefrontAuthenticated\)/);
   assert.match(source, /saved_bag\.continued/);
 });
 

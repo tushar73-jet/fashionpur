@@ -4,8 +4,11 @@
 - MSG91 is called only from the server; browser code has no MSG91 credential.
 - The development mock accepts a local test code only with `OTP_PROVIDER=mock`;
   production must reject that provider.
-- Production profile cookies use `__Host-`, `HttpOnly`, `Secure`,
-  `SameSite=Lax`, `Path=/`, and no `Domain` attribute.
+- Production profile cookies use `__Secure-`, `HttpOnly`, `Secure`,
+  `SameSite=Lax`, `Path=/`, and `Domain=.fashionpur.com` so the verified
+  session is available to both the account service and the Fashionpur
+  storefront. The previous host-only `__Host-` cookie is accepted only during
+  the migration and is cleared on logout.
 - Profile mutations require an authenticated session and CSRF token; responses
   are `Cache-Control: no-store`.
 - The OTP login popup shows the WhatsApp notice before an OTP is requested. After

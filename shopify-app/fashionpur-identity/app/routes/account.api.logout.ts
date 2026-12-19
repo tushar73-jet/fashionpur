@@ -11,7 +11,7 @@ export async function action({ request }: { request: Request }) {
     assertCsrf(request.headers.get("x-fashionpur-csrf"), session.csrfToken);
     await service.destroySession(sessionTokenFromRequest(request));
     const headers = new Headers();
-    headers.append("Set-Cookie", destroyCustomerSession());
+    destroyCustomerSession().forEach((cookie) => headers.append("Set-Cookie", cookie));
     return response(request, { ok: true }, 200, headers);
   } catch (error) {
     if (error instanceof Response) return response(request, { error: error.status === 403 ? "Invalid request." : "Unauthorized." }, error.status);

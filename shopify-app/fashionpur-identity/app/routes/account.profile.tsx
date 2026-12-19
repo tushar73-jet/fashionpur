@@ -157,7 +157,7 @@ export async function loader({ request }: { request: Request }) {
         target.searchParams.set("identity_login", "1");
         if (returnPath !== "/") target.searchParams.set("return_to", returnPath);
         const headers = noStoreHeaders();
-        headers.append("Set-Cookie", destroyCustomerSession());
+        destroyCustomerSession().forEach((cookie) => headers.append("Set-Cookie", cookie));
         return redirect(target.toString(), { headers });
       }
     }
@@ -249,7 +249,7 @@ export async function action({ request }: { request: Request }) {
       await service.destroySession(sessionTokenFromRequest(request));
     }
     const headers = noStoreHeaders();
-    headers.append("Set-Cookie", destroyCustomerSession());
+    destroyCustomerSession().forEach((cookie) => headers.append("Set-Cookie", cookie));
     const target = new URL("/", safeStorefrontOrigin());
     target.searchParams.set("identity_logged_out", "1");
     return redirect(target.toString(), { headers });
