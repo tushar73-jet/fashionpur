@@ -49,7 +49,18 @@
   let sessionCheckInFlight = null, lastSessionCheckAt = 0, accountClickInFlight = false;
   let popupContext = "login", checkoutInProgress = false, autoTriggered = false, scheduledCartTimer = null, captureDebounceTimer = null;
   let pendingAbandonedAction = null, pendingAutoTrigger = null, bypassClickForElement = null, cartPageEnteredAt = Date.now(), sessionUnavailableRetries = 0;
-  let lastSyncedSignature = "", syncInFlight = null, cartReadInFlight = null;
+  let lastSyncedSignature = "", lastClaimedCartToken = "", syncInFlight = null, cartReadInFlight = null;
+  const claimCurrentCartIfAuthenticated = (snapshot) => {
+    if (!storefrontAuthenticated || !accountUrl || !snapshot?.token || cartItemCount(snapshot) <= 0) return;
+    if (lastClaimedCartToken === snapshot.token) return;
+    const token = snapshot.token;
+    fetch(new URL("/account/api/cart/claim", accountUrl).toString(), {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cartToken: token, cartClaimSecret: secretFor(token) }),
+    }).then((res) => { if (res.ok) lastClaimedCartToken = token; }).catch(() => {});
+  };
   const cartClaimSecrets = new Map();
   const broadcast = typeof BroadcastChannel === "function" ? new BroadcastChannel(CHANNEL_NAME) : null;
 
@@ -117,7 +128,10 @@
       await pause(800);
       res = await post().catch(() => null);
     }
-    if (res?.ok && signature) lastSyncedSignature = signature;
+    if (res?.ok && signature) {
+      lastSyncedSignature = signature;
+      claimCurrentCartIfAuthenticated(snapshot);
+    }
   };
 
   const readCart = async ({ keepalive = false } = {}) => {
@@ -1044,11 +1058,13 @@
         accountTrigger.style.display = "inline-block";
         accountTrigger.textContent = session.name || session.maskedPhone || "My Account";
       }
+      if (cart?.token) claimCurrentCartIfAuthenticated(cart);
       return true;
     }
     authStatus = session ? "unauthenticated" : "unavailable";
     storefrontAuthenticated = false;
     if (session) {
+      lastClaimedCartToken = "";
       setAuthHint(false);
       sessionUnavailableRetries = 0;
     }

@@ -176,14 +176,23 @@ model CartRecoveryReminder {
   cartId String
   cart CustomerCart @relation(fields: [cartId], references: [id], onDelete: Cascade)
   kind String
+  channel String @default("whatsapp")
   status String @default("pending")
+  templateName String?
+  providerMessageId String?
+  deliveryStatus String?
+  attemptCount Int @default(0)
   scheduledFor DateTime?
+  sentAt DateTime?
+  failedAt DateTime?
+  failureReason String?
   cancelledAt DateTime?
   cancelReason String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([cartId, status])
   @@index([status, scheduledFor])
+  @@index([providerMessageId])
   @@unique([cartId, kind])
 }
 
