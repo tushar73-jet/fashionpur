@@ -34,7 +34,7 @@ export async function action({ request }: { request: Request }) {
       await service.claimCart(identity.id, String(form.get("cartToken") ?? "") || null, String(form.get("cartClaimSecret") ?? "") || null);
       const session = await service.createSession(identity.id);
       const headers = noStoreHeaders();
-      headers.append("Set-Cookie", commitCustomerSession(session.token, session.expiresAt));
+      headers.append("Set-Cookie", commitCustomerSession(session.token, session.expiresAt, request));
       return redirect("/account/profile", { headers });
     }
     return json({ stage: "send" as const, error: "Unsupported request." }, { status: 400, headers: noStoreHeaders() });

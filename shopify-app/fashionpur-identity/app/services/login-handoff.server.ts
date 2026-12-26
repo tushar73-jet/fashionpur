@@ -36,7 +36,7 @@ export async function completeLoginHandoff(request: Request, service: IdentityGa
   const code = url.searchParams.get("code") ?? "";
   const { session, returnPath } = await service.consumeLoginHandoff(code);
   const headers = noStoreHeaders();
-  headers.append("Set-Cookie", commitCustomerSession(session.token, session.expiresAt));
+  headers.append("Set-Cookie", commitCustomerSession(session.token, session.expiresAt, request));
   headers.set("Location", storefrontRedirect(returnPath));
   headers.set("X-Fashionpur-Login", randomUUID());
   return new Response(null, { status: 302, headers });
