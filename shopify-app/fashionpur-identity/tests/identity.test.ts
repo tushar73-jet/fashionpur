@@ -961,6 +961,18 @@ test("cart-removal flow bypasses abandonment suppression and replays only after 
   assert.match(source, /pendingAbandonedAction\?\.type === "remove"/);
   assert.match(source, /Promise\.race\(\[capture\(\{ force: true \}\), pause\(1200\)\]\)/);
   assert.match(source, /removal\.popup_failed/);
+  assert.match(source, /popupContext === "saved" \|\| \(popupContext === "removal" && storefrontAuthenticated\)/);
+});
+
+test("session cookies and action origins support both .fashionpur.com subdomains and Vercel deployments", async () => {
+  const sessionSource = await readFile(new URL("../app/services/customer-session.server.ts", import.meta.url), "utf8");
+  const routerConfigSource = await readFile(new URL("../react-router.config.ts", import.meta.url), "utf8");
+
+  assert.match(sessionSource, /__Secure-fashionpur_identity/);
+  assert.match(sessionSource, /__Host-fashionpur_identity/);
+  assert.match(sessionSource, /Domain=\.fashionpur\.com/);
+  assert.match(routerConfigSource, /fashionpur-identity-test\.vercel\.app/);
+  assert.match(routerConfigSource, /\*\.vercel\.app/);
 });
 
 test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-empty cart", async () => {
@@ -974,7 +986,7 @@ test("a logged-in mobile shopper gets a saved-bag reminder before leaving a non-
   assert.match(source, /isMobileViewport\(\)/);
   assert.match(source, /context: savedBagReminder \? "saved" : "cart"/);
   assert.match(source, /popupContext === "saved" && storefrontAuthenticated/);
-  assert.match(source, /if \(popupContext === "saved"\) setStep\("saved"\)/);
+  assert.match(source, /if \(popupContext === "saved" \|\| \(popupContext === "removal" && storefrontAuthenticated\)\) setStep\("saved"\)/);
   assert.match(source, /saved_bag\.continued/);
 });
 
